@@ -8,12 +8,14 @@ Problem: E-ticaret ürün, fiyat ve yorum verileri farklı platformlarda dağın
 2. Sistem Mimarisi ve Veri Akışı:
 Sistem uçtan uca 6 katmandan oluşur:
 
-1. Veri Katmanı (database.py & data/research.db): Ortak ürün, kaynak, fiyat/stok, yorum, eşleşme, onay ve analist notu alanları; eski SQLite verileri için geriye dönük kolon migration'ları.
-2. Araç Katmanı (tools.py, web_collector.py & connectors.py): Canlı web toplama, JSON/CSV içe aktarma ve onaylanmış bulguları JSON, CSV veya Markdown olarak dışa aktarma. Yerleşik HTTPS JSON API, JSON/CSV dosya ve web arama bağlayıcıları bulunur. Yeni kaynak tipleri `register_source_connector(key, callback)` ile, kaynak ayarları `register_source(conn, name, key, config)` ile eklenir. Callback imzası `(conn, run_id, config) -> record_id listesi` biçimindedir; API adapter'ları yalnızca izinli servisleri kullanmalı ve kimlik bilgilerini veritabanı yapılandırması yerine ortam değişkenlerinden okumalıdır.
-3. Agent Katmanı (agents.py): Ürün/kategori eşleştirme ve insan incelemesi, kaynak ve zaman bazlı fiyat/stok karşılaştırması, yorum puanı/özellik/tekrar eden tema analizi yapan üç uzman ajan.
-4. Workflow Katmanı (workflow.py & main.py): LLM, araştırmacının seçtiği kaynaklar arasından görev yönlendirme önerisi sunar; doğrulama, tekilleştirme, zaman damgalama ve rapor üretimi sabit adımlarda kalır. Veri toplama, temizleme/normalizasyon, eşleştirme ve analiz/rapor adımlarını sırayla çalıştırır; ajan girdi/çıktıları, kaynakları ve işlem geçmişini SQLite'a kaydeder.
-5. RAG ve LLM Katmanı (rag_engine.py & llm_client.py): Sorguyla ilgili geçmiş ve güncel ürün/yorum kanıtlarını getirir; Gemini/OpenAI ayarları ve güvenli yerel fallback ile kaynak URL'lerini ve tarihleri rapor taslağına bağlar.
-6. İnsan Onayı ve Gösterge Paneli (ui_app.py): Kaynak, kategori ve tarih aralığı seçimi; düşük güvenli eşleşmelerin ve taslakların onaylanması, düzenlenmesi veya reddi; not/audit izi ve rapor indirme.
+1. Kanallar Katmanı (ui_app.py & main.py): Streamlit panosu ve komut satırı girişinden ürün sorgusu, mağaza filtresi, kategori/tarih kapsamı ve analiz bağlamı alınır; araştırma sonuçları, sıralamalar ve raporlar sunulur.
+2. Agent Katmanı (agents.py): Ürün ve kategori, fiyat ve rakip, yorum ve talep rollerinde üç uzman ajan çalışır. Kaynaklı RAG taslağı uzman ajan değil, workflow'un analiz/rapor çıktısıdır.
+3. Workflow Katmanı (workflow.py & main.py): Veri toplama, temizleme/normalizasyon, eşleştirme ve analiz/rapor adımlarını sırayla yürütür. Ajan yönlendirmesi yalnızca koşuda seçilmiş kaynaklar ve izinli üç uzman rolüyle sınırlıdır; aşama olayları ile ajan izleri kaydedilir.
+4. İnsan Onayı Katmanı (ui_app.py, main.py & database.py): Düşük güvenli ürün eşleşmeleri ve analiz raporları onaylanabilir, düzenlenebilir veya reddedilebilir. Analist notları ve karar geçmişi saklanır; paylaşım onayı bekleyen kayıt/rapor kalmamasını gerektirir.
+5. Araç Katmanı (connectors.py, web_collector.py & tools.py): Canlı web toplama, JSON/CSV içe aktarma ve onaylı çıktıları JSON, CSV veya Markdown olarak dışa aktarma. HTTPS JSON API, JSON/CSV dosya ve web arama bağlayıcıları ortak callback sözleşmesi kullanır; kaynak yapılandırma değişiklikleri tarihçelenir, kimlik bilgileri ortam değişkenlerinden okunur.
+6. Veri Katmanı (database.py & data/research.db): SQLite araştırma koşularını, ürün/yorum kanıtlarını, kanonik eşleşmeleri, rapor kararlarını, kaynak geçmişini, workflow olaylarını ve ajan izlerini saklar; eski veriler için eklemeli kolon geçişleri uygulanır.
+
+RAG erişimi (rag_engine.py) ve LLM istemcisi (llm_client.py), Agent ve Workflow katmanlarını destekleyen bileşenlerdir; ayrı bir mimari katmanı veya uzman ajan rolü değildir.
 
 Ürün & Kategori Ajanı: Ad, marka, model, varyant ve kategori alanlarına göre ürün eşleştirir; eksik veya düşük güvenli kayıtları incelemeye ayırır.
 

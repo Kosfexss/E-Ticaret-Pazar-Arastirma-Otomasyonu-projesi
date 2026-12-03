@@ -1,7 +1,7 @@
-"""Uygulamanın kararlı API'sini ve komut satırı araştırma girişini sunar.
+"""Katman 1 — Kanallar için uygulama cephesi.
 
-İşlemlerin çoğu veritabanı, ajan veya workflow modüllerine aktarılır; böylece
-mevcut çağıranlar temel kuralları çoğaltmadan bu modülü kullanabilir.
+Komut satırı ve mevcut çağıranlar için kararlı giriş noktalarını sunar; temel
+veri, ajan ve workflow kurallarını ilgili katmanlara yönlendirir.
 """
 
 import argparse

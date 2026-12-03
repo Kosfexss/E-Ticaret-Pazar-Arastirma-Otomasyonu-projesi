@@ -1,7 +1,7 @@
-"""Araştırma koşuları için ürün kanıtlarını toplar, eşleştirir ve analiz eder.
+"""Katman 2 — Agent Katmanı: üç uzman e-ticaret araştırma ajanı.
 
-Ajan işlevleri bulguların kaynak bağlantılarını korur ve raporları insan
-incelemesi için beklemede bırakır.
+Ürün ve kategori, fiyat ve rakip, yorum ve talep rollerini yürütür. Bulguların
+kaynak bağlantılarını korur ve raporları insan incelemesi için beklemede bırakır.
 """
 
 import ipaddress

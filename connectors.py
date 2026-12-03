@@ -1,7 +1,7 @@
-"""Kayıtlı dosya, API ve web aramalarını ortak ürün şemasına uyarlar.
+"""Katman 5 — Araç Katmanı: kaynak bağlayıcıları.
 
-Kaynak doğrulaması ve kaynağa özgü ayrıştırma ortak bağlayıcı arayüzünün arkasında
-tutularak iş akışının belirli biçimlere bağımlı olması önlenir.
+İzinli dosya, API ve web arama kaynaklarını ortak ürün şemasına uyarlar; kaynak
+doğrulaması ve kaynağa özgü ayrıştırmayı workflow orkestrasyonundan ayrı tutar.
 """
 
 import csv
@@ -469,10 +469,14 @@ def _parse_price(value: Any) -> float | None:
 
 
 def _parse_rating(value: Any) -> int | None:
-    """Verilen yorum puanı için mevcut boş-girdi davranışını uygular."""
-    # Katman: yorum verisi dönüşümü. Herhangi bir puan değerini alır; bu mevcut gövde yalnızca
-    # boş girdide açıkça None döndürür ve dolu girdiye ayrıca dönüş tanımlamaz.
+    """Yorum puanını 1–5 aralığında tam sayıya dönüştürür."""
+    # Veri tablosu yorumu INTEGER sakladığından yalnızca geçerli 1–5 puanları korur.
     if value is None or str(value).strip() == "":
+        return None
+    try:
+        rating = int(float(str(value).strip().replace(",", ".")))
+        return rating if 1 <= rating <= 5 else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -485,11 +489,6 @@ def _parse_average_rating(value: Any) -> float | None:
     try:
         rating = float(str(value).strip().replace(",", "."))
         return rating if 0 <= rating <= 5 else None
-    except ValueError:
-        return None
-    try:
-        rating = int(float(str(value).strip()))
-        return rating if 1 <= rating <= 5 else None
     except ValueError:
         return None
 

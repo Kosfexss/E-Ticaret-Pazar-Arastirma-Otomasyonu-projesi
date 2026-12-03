@@ -1,7 +1,7 @@
-"""Desteklenen dil modeli sağlayıcılarını yapılandırır ve yanıtlarını ortaklaştırır.
+"""Agent/Workflow Katmanı için ortak LLM istemcisi.
 
-İstek biçimleri burada birleştirilir; kimlik bilgisi, bağlantı veya yanıt
-bulunmadığında kanıta dayalı yerel yedek yanıt korunur.
+Sağlayıcı isteklerini ve yanıtlarını ortaklaştırır; kimlik bilgisi, bağlantı
+veya yanıt bulunmadığında kanıta dayalı yerel yedek yanıtı korur.
 """
 
 import json

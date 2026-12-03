@@ -1,7 +1,7 @@
-"""Canlı toplayıcıyı uygulamanın kararlı callback arayüzü üzerinden sunar.
+"""Katman 5 — Araç Katmanı: canlı web toplayıcısı.
 
-Bu uyumluluk katmanı, toplama ve kalıcılık görevlerini ajan ve veritabanı
-modüllerine aktarmadan önce bilinen mağaza adlarını standartlaştırır.
+Kanıtları mevcut callback sözleşmesiyle toplar; bilinen mağaza adlarını
+standartlaştırıp kayıt işlemlerini ajan ve veri katmanlarına aktarır.
 """
 
 import logging

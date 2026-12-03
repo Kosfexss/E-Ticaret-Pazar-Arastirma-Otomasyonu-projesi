@@ -1,7 +1,7 @@
-"""Kaynak bağlantılı kanıtları getirir ve analist incelemesine açık taslaklar hazırlar.
+"""Agent/Workflow Katmanı için RAG kanıt erişimi ve rapor taslağı desteği.
 
-Model metni, girdisi olan kanıtlardan ayrı tutulur; kaynak URL'leri ve zaman
-damgaları sonraki raporlar ve insan incelemesi için korunur.
+Bu modül bağımsız bir mimari katmanı değildir: kaynaklı kanıtı uzman analizlerine
+ve workflow rapor aşamasına sunar; URL ve zaman damgalarını korur.
 """
 
 import json

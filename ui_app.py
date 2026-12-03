@@ -1,7 +1,7 @@
-"""Streamlit araştırma panosunu ve analist inceleme kontrollerini görüntüler.
+"""Katman 1 — Kanallar: Streamlit araştırma panosu.
 
-Bu modül mevcut uygulama API'lerini sunar; veritabanı ve workflow kuralları
-kendi servis modüllerinde kalır.
+Katman 4 — İnsan Onayı arayüzünü de sunar. Ürün eşleşmesi ve rapor kararlarını
+mevcut uygulama API'lerine iletir; iş kurallarını burada yeniden uygulamaz.
 """
 
 from datetime import datetime
@@ -30,8 +30,8 @@ from main import (
 from tools import export_approved_report
 
 
-# Ajan ve karar kodlarını arayüzde Türkçe, tutarlı başlıklarla gösterir.
-AGENT_LABELS = {
+# Üç uzman ajan türünü ve workflow'un ürettiği RAG taslağını rapor olarak etiketler.
+REPORT_TYPE_LABELS = {
     "product_category": "Ürün ve kategori analizi",
     "price_competitor": "Fiyat karşılaştırması",
     "review_demand": "Müşteri yorumları ve talep",
@@ -864,11 +864,13 @@ with tab5:
     # Edited seçeneği yalnızca bu durumda textarea içeriğini kaydeder; normal onay özgün metni korur.
     for rep in other_reports:
         with st.container(border=True):
-            agent_label = AGENT_LABELS.get(rep["agent_type"], "Araştırma analizi")
+            report_type_label = REPORT_TYPE_LABELS.get(
+                rep["agent_type"], "Araştırma analizi"
+            )
             status_label = ANALYST_STATUS_LABELS.get(
                 rep["analyst_status"], "İnceleme durumu güncelleniyor"
             )
-            st.subheader(agent_label)
+            st.subheader(report_type_label)
             _render_status_badge(status_label, rep["analyst_status"])
             edited_insight = st.text_area(
                 "Rapor taslağı",
@@ -963,7 +965,7 @@ with tab5:
 
         review_notes = [rep["analyst_notes"] for rep in review_reports if rep["analyst_notes"]]
         with st.container(border=True):
-            st.subheader(AGENT_LABELS["review_demand"])
+            st.subheader(REPORT_TYPE_LABELS["review_demand"])
             review_badge_status = (
                 "pending"
                 if "pending" in review_statuses
@@ -1079,12 +1081,14 @@ with tab3:
             "Raporlar ve RAG kaynakları iş akışı tamamlandığında burada listelenir.",
         )
     for rep in reports:
-        agent_label = AGENT_LABELS.get(rep["agent_type"], "Araştırma analizi")
+        report_type_label = REPORT_TYPE_LABELS.get(
+            rep["agent_type"], "Araştırma analizi"
+        )
         status_label = ANALYST_STATUS_LABELS.get(
             rep["analyst_status"], "İnceleme durumu güncelleniyor"
         )
         with st.container(border=True):
-            st.markdown(f"**{agent_label}**")
+            st.markdown(f"**{report_type_label}**")
             _render_status_badge(status_label, rep["analyst_status"])
             st.write(_format_insight(rep["generated_insight"]))
             if rep["evidence_status"] == "insufficient":
@@ -1183,11 +1187,13 @@ with tab5:
                 st.caption(f"Analist Notu: {record['analyst_notes']}")
     for finding in findings:
         with st.container(border=True):
-            agent_label = AGENT_LABELS.get(finding["agent_type"], "Araştırma analizi")
+            report_type_label = REPORT_TYPE_LABELS.get(
+                finding["agent_type"], "Araştırma analizi"
+            )
             status_label = ANALYST_STATUS_LABELS.get(
                 finding["analyst_status"], "İnceleme durumu güncelleniyor"
             )
-            st.markdown(f"**{agent_label}**")
+            st.markdown(f"**{report_type_label}**")
             _render_status_badge(status_label, finding["analyst_status"])
             st.write(_format_insight(finding["generated_insight"]))
             if finding["analyst_notes"]:

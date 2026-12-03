@@ -1,7 +1,7 @@
-"""Ürün pazarı araştırma koşusunun aşamalarını mevcut sırayla yönetir.
+"""Katman 3 — Workflow Katmanı.
 
-Toplama, normalizasyon, eşleştirme, uzman analizleri, sıralama ve denetim
-olayları, kendi iş kuralları değiştirilmeden burada koordine edilir.
+Veri toplama, temizleme/normalizasyon, eşleştirme ve analiz/rapor adımlarını
+koordine eder; her aşamanın sonucunu ve hata durumunu izlenebilir kılar.
 """
 
 import json
@@ -400,7 +400,7 @@ def run_research_workflow(
             },
         )
 
-        # 4. Üç uzman ajanı ve kaynaklı RAG taslağını izlenebilir raporlara dönüştürür.
+        # 4. Analiz/rapor aşaması üç uzman ajanı ve workflow RAG taslağını izler.
         product_agent = agents.ProductCategoryAgent(conn)
         price_agent = agents.PriceCompetitorAgent(conn)
         review_agent = agents.ReviewDemandAgent(conn)

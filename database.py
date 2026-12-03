@@ -1,7 +1,7 @@
-"""Araştırma koşularını, ürün kanıtlarını, analist kararlarını ve iş akışı izlerini saklar.
+"""Katman 6 — Veri Katmanı.
 
-Şema kurulumu ve geriye uyumlu, yalnızca ekleme yapan geçişler bu modüldedir;
-uygulamanın diğer katmanları böylece ortak bir veritabanı sözleşmesi kullanır.
+Araştırma koşularını, ürün kanıtlarını, analist kararlarını ve iş akışı izlerini
+SQLite'ta saklar. Şema geçişleri mevcut kayıtları koruyarak ortak veri sözleşmesini sürdürür.
 """
 
 from datetime import datetime, timezone

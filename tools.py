@@ -1,7 +1,7 @@
-"""Dosya içe aktarma, koşu kayıtlarına erişim ve onaylı rapor dışa aktarımı sağlar.
+"""Katman 5 — Araç Katmanı.
 
-Yardımcılar mevcut veritabanı ve bağlayıcı sözleşmelerini kullanır; dışa
-aktarımlar denetim bağlamını içerir ancak harici bir hedefte yayımlama yapmaz.
+Dosya içe aktarma ve onaylı rapor dışa aktarımı sağlar. Dışa aktarımlar denetim
+bağlamını içerir ancak harici bir hedefte yayımlama yapmaz.
 """
 
 import csv
