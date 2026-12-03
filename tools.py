@@ -1,3 +1,9 @@
+"""Dosya içe aktarma, koşu kayıtlarına erişim ve onaylı rapor dışa aktarımı sağlar.
+
+Yardımcılar mevcut veritabanı ve bağlayıcı sözleşmelerini kullanır; dışa
+aktarımlar denetim bağlamını içerir ancak harici bir hedefte yayımlama yapmaz.
+"""
+
 import csv
 import io
 import json
@@ -14,6 +20,7 @@ from web_collector import collect_live_market_data
 # Katman: dışa aktarma/veri aracı. DB bağlantısı ve koşu kimliğini alır; ham satırları sözlük listesi döndürür.
 # Sıralama en yeni fetched_at gözleminden başlar; onay filtresi bu yardımcıda uygulanmaz.
 def list_run_records(conn: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
+    """Bir koşunun ham ürün gözlemlerini edinim zamanına göre sıralı döndürür."""
     # Seçilen koşunun ham kayıtlarını en yeni gözlem sırasıyla sözlük listesi döndürür.
     rows = conn.execute(
         """
@@ -34,6 +41,7 @@ def import_product_file(
     run_id: str,
     file_path: str | Path,
 ) -> list[str]:
+    """JSON veya CSV ürün dosyasını içe aktarır ve eklenen kayıt kimliklerini döndürür."""
     # Dosya uzantısına göre mevcut JSON veya CSV içe aktarma yolunu seçer.
     path = Path(file_path)
     if path.suffix.lower() == ".json":
@@ -51,6 +59,7 @@ def export_approved_report(
     run_id: str,
     format_name: str = "markdown",
 ) -> tuple[str, str, str]:
+    """Onaylı bulguları ve denetim bağlamını istenen biçimde serileştirir."""
     # Onaylı bulgularla denetim izlerini seçilen JSON/CSV/Markdown biçimine paketler.
     from main import build_approved_report
 

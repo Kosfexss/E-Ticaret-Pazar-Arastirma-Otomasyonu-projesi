@@ -1,3 +1,9 @@
+"""Uygulamanın kararlı API'sini ve komut satırı araştırma girişini sunar.
+
+İşlemlerin çoğu veritabanı, ajan veya workflow modüllerine aktarılır; böylece
+mevcut çağıranlar temel kuralları çoğaltmadan bu modülü kullanabilir.
+"""
+
 import argparse
 import json
 import sqlite3
@@ -14,17 +20,20 @@ SCHEMA_SQL = database.SCHEMA_SQL
 # Katman: uygulama/DB cephe işlevi. İsteğe bağlı SQLite dosya yolunu alır.
 # Dönüş: database katmanının hazırladığı bağlantı; çağrı noktalarının mevcut DB API'sini korur.
 def get_conn(db_path=DB_PATH) -> sqlite3.Connection:
+    """Ortak başlatıcıyı kullanarak uygulama veritabanını açar."""
     return database.init_db(db_path)
 
 
 # Katman: geriye uyumlu DB başlatma arayüzü. Dosya yolunu alır; hazır SQLite bağlantısı döndürür.
 def init_db(db_path=DB_PATH) -> sqlite3.Connection:
+    """Eski veritabanı başlatma giriş noktasını korur."""
     # Eski ana modül arayüzünü koruyarak ortak DB başlatıcısını çağırır.
     return get_conn(db_path)
 
 
 # Katman: geriye uyumlu zaman arayüzü. Girdi almaz; database katmanının UTC ISO-8601 metnini döndürür.
 def now_iso() -> str:
+    """Ortak veritabanı katmanının UTC zaman damgası biçimini döndürür."""
     # Zaman damgası üretimini veritabanı katmanında tek yerde tutar.
     return database.now_iso()
 
@@ -41,6 +50,7 @@ def create_research_run(
     analysis_criteria: str | None = None,
     campaign_context: str | None = None,
 ) -> str:
+    """Veritabanı katmanı üzerinden araştırma koşusu oluşturup saklar."""
     # Araştırma koşusu oluşturma çağrısını aynı parametrelerle veritabanına aktarır.
     return database.create_research_run(
         conn,
@@ -71,6 +81,7 @@ def insert_raw_product(
     stock_status: str = "unknown",
     quality_flags: list[str] | None = None,
 ) -> str:
+    """Ham ürün gözlemini veritabanı katmanı üzerinden saklar."""
     # Ham ürün eklemeyi mevcut veritabanı sözleşmesine yönlendirir.
     return database.insert_raw_product(
         conn,
@@ -91,6 +102,7 @@ def insert_raw_product(
 
 # Katman: koşu kayıtlarını okuma. Bağlantı ve run_id alır; en yeni gözlem sıralı sözlük listesi döndürür.
 def list_records_for_run(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """Bir koşunun ürün kayıtlarını en yeni gözlemden başlayarak döndürür."""
     # Seçilen koşunun ham kayıtlarını en yeni gözlemden başlayarak sözlük listesi verir.
     rows = conn.execute(
         """
@@ -106,6 +118,7 @@ def list_records_for_run(conn: sqlite3.Connection, run_id: str) -> list[dict]:
 
 # Katman: ana modül uyumluluk cephesi. Opsiyonel metni alır; ajan normalizasyonunun sonucunu döndürür.
 def normalize_text(value: str | None) -> str:
+    """Ortak ajan metin normalizasyonunu mevcut çağıranlara sunar."""
     # Metin normalizasyonunu ajan katmanındaki ortak uygulamaya yönlendirir.
     return agents.normalize_text(value)
 
@@ -113,6 +126,7 @@ def normalize_text(value: str | None) -> str:
 # Katman: ana modül uyumluluk cephesi. Ham kaydı ve koşu içi yinelenen anahtar setini alır.
 # Dönüş: ajan katmanının temizlenmiş kayıt sözlüğü; iş kuralı burada yinelenmez.
 def clean_and_flag_record(record: dict, existing_titles: set[str]) -> dict:
+    """Ortak ajan kayıt temizleme davranışını mevcut çağıranlara sunar."""
     # Ham ürün kalite kontrolü için ana modüldeki uyumluluk arayüzünü korur.
     return agents.clean_and_flag_record(record, existing_titles)
 
@@ -122,6 +136,7 @@ def clean_and_flag_record(record: dict, existing_titles: set[str]) -> dict:
 def get_or_create_canonical_product(
     conn: sqlite3.Connection, item: dict
 ) -> tuple[str, float]:
+    """Ajan katmanı üzerinden kanonik ürünü bulur veya oluşturur."""
     # Kanonik ürün bulma/oluşturma ve güven skorunu ajan katmanından alır.
     return agents.get_or_create_canonical_product(conn, item)
 
@@ -129,6 +144,7 @@ def get_or_create_canonical_product(
 # Katman: geriye uyumlu workflow adımı. DB bağlantısı ve koşu kimliğini alır.
 # Dönüş: ajan katmanının temizleme/eşleştirme sonuç listesi.
 def run_workflow_step(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """Ajan katmanının kayıt temizleme ve eşleştirme adımını çalıştırır."""
     # Tek aşamalı temizleme ve eşleştirme çağrısını ajan modülüne aktarır.
     return agents.run_workflow_step(conn, run_id)
 
@@ -142,6 +158,7 @@ def save_analysis_report(
     generated_insight: str,
     evidence_refs: list[dict],
 ) -> str:
+    """Ajan bulgusunu ve kanıtını ajan katmanı üzerinden kaydeder."""
     # Ajan bulgusunu ve kanıt referanslarını rapor kayıt fonksiyonuna iletir.
     return agents.save_analysis_report(conn, run_id, agent_type, generated_insight, evidence_refs)
 
@@ -149,6 +166,7 @@ def save_analysis_report(
 # Katman: uzman ajan yönlendirmesi. DB bağlantısı ve koşu kimliğini alır.
 # Dönüş: ürün-kategori analiz rapor kimliği; analiz agents katmanında yürütülür.
 def run_product_category_agent(conn: sqlite3.Connection, run_id: str) -> str:
+    """Ürün-kategori uzmanını çalıştırır ve rapor kimliğini döndürür."""
     # Ürün/kategori ajanını mevcut ana modül adıyla dışarı sunar.
     return agents.run_product_category_agent(conn, run_id)
 
@@ -156,6 +174,7 @@ def run_product_category_agent(conn: sqlite3.Connection, run_id: str) -> str:
 # Katman: uzman ajan yönlendirmesi. DB bağlantısı ve koşu kimliğini alır.
 # Dönüş: fiyat karşılaştırma rapor kimliği; fiyat değişikliği veya satın alma işlemi başlatmaz.
 def run_price_competitor_agent(conn: sqlite3.Connection, run_id: str) -> str:
+    """Fiyat karşılaştırma uzmanını çalıştırır ve rapor kimliğini döndürür."""
     # Fiyat ve rakip karşılaştırma ajanını mevcut ana modül adıyla dışarı sunar.
     return agents.run_price_competitor_agent(conn, run_id)
 
@@ -163,6 +182,7 @@ def run_price_competitor_agent(conn: sqlite3.Connection, run_id: str) -> str:
 # Katman: RAG kanıtı erişim cephesi. DB bağlantısı ve koşu kimliğini alır.
 # Dönüş: koşu/kategori/tarih kapsamına uyan URL ve zaman damgalı yorum sözlükleri.
 def retrieve_evidence_reviews(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """Araştırma koşusuyla ilişkili yorum kanıtlarını getirir."""
     # RAG analizinde kullanılan tarihli yorum kanıtlarını ortak kaynaktan getirir.
     return agents.retrieve_evidence_reviews(conn, run_id)
 
@@ -170,6 +190,7 @@ def retrieve_evidence_reviews(conn: sqlite3.Connection, run_id: str) -> list[dic
 # Katman: uzman ajan yönlendirmesi. DB bağlantısı ve koşu kimliğini alır.
 # Dönüş: yorum/talep rapor kimliği; kanıt yetersizliği raporda görünür ve insan incelemesine bırakılır.
 def run_review_demand_rag_agent(conn: sqlite3.Connection, run_id: str) -> str:
+    """Kanıta dayalı yorum analizini çalıştırır ve rapor kimliğini döndürür."""
     # Yorum ve talep ajanı raporunu üretmek için ajan katmanını çağırır.
     return agents.run_review_demand_rag_agent(conn, run_id)
 
@@ -183,6 +204,7 @@ def run_research_workflow(
     collect: bool = False,
     max_results: int = 6,
 ) -> dict:
+    """Genel API'yi koruyarak tam araştırma workflow'unu ilgili modüle aktarır."""
     # Workflow modülünü gecikmeli içe aktararak bağımlılık döngüsünü önler.
     from workflow import run_research_workflow as execute_workflow
 
@@ -192,7 +214,7 @@ def run_research_workflow(
 
 
 def rank_research_records(conn: sqlite3.Connection, run_id: str) -> dict:
-    """Return read-only top-ten price and rating views for a research run."""
+    """Araştırma koşusunun salt okunur fiyat ve puan ilk on görünümünü döndürür."""
     from workflow import rank_run_records
 
     return rank_run_records(conn, run_id)
@@ -211,6 +233,7 @@ def insert_product_review(
     review_date: str | None = None,
     aspects: list[dict] | None = None,
 ) -> str:
+    """Ürün yorumunu ortak veritabanı katmanı üzerinden saklar."""
     # Ürün yorumu ekleme işlemini veritabanı katmanına yönlendirir.
     return database.insert_product_review(
         conn,
@@ -234,6 +257,7 @@ def review_analysis_report(
     analyst_notes: str | None = None,
     edited_insight: str | None = None,
 ) -> None:
+    """Analistin rapor kararını, notlarını ve varsa düzenlenmiş metni kaydeder."""
     # Analist kararını doğrular, rapor durumunu/notunu günceller ve karar izini kaydeder.
     if analyst_status not in {"approved", "edited", "rejected"}:
         raise ValueError("analyst_status 'approved', 'edited' veya 'rejected' olmalıdır.")
@@ -266,6 +290,7 @@ def review_product_record(
     review_status: str,
     analyst_notes: str | None = None,
 ) -> None:
+    """Analistin ürün eşleşmesi onayını veya reddini kaydeder."""
     # Ürün eşleşmesi için analist onayı/reddi ve notunu kayda geçirir.
     if review_status not in {"analyst_approved", "analyst_rejected"}:
         raise ValueError("review_status 'analyst_approved' veya 'analyst_rejected' olmalıdır.")
@@ -294,6 +319,7 @@ def set_report_share_status(
     share_status: str,
     notes: str | None = None,
 ) -> None:
+    """Veritabanı katmanının rapor paylaşım onay kapısını uygular."""
     # Rapor paylaşım kapısını veritabanı katmanındaki onay kurallarıyla yönetir.
     database.set_report_share_status(conn, run_id, share_status, notes)
 
@@ -301,6 +327,7 @@ def set_report_share_status(
 # Katman: rapor sunum/veri hazırlama. Bağlantı ve run_id alır; kapsam, onaylı bulgular/kayıtlar ve bekleyenleri döndürür.
 # Dışa aktarılabilir bulgular yalnızca approved/edited rapor ve uygun onaylı ürün kayıtlarıdır.
 def build_approved_report(conn: sqlite3.Connection, run_id: str) -> dict:
+    """Onaylı bulguları ve incelemede kalan kayıtları içeren rapor paketi oluşturur."""
     # Yalnızca onaylı rapor ve ürünleri, kalan inceleme kayıtlarıyla beraber paketler.
     run_row = conn.execute(
         "SELECT * FROM research_runs WHERE run_id = ?",
@@ -348,6 +375,7 @@ def build_approved_report(conn: sqlite3.Connection, run_id: str) -> dict:
 # Katman: kalite/metrik değerlendirme. Bağlantı ve koşu kimliğini alır; kapsamla filtrelenmiş KPI sözlüğü döndürür.
 # Tamlık, eşleşme, fiyat değişimi, kanıt ve insan incelemesi oranları burada salt okunur hesaplanır.
 def evaluate_run(conn: sqlite3.Connection, run_id: str) -> dict:
+    """Veri kalitesi, eşleşme, kanıt ve workflow ölçütlerini salt okunur hesaplar."""
     # Seçili kategori/tarih kapsamındaki kalite, eşleşme, fiyat ve kanıt metriklerini hesaplar.
     run = conn.execute(
         """
@@ -582,6 +610,7 @@ def evaluate_run(conn: sqlite3.Connection, run_id: str) -> dict:
 # Katman: komut satırı uygulama akışı. Ürün sorgusunu alır; canlı workflow kayıt kimliklerini döndürür.
 # Bağlantı finally ile kapatılır; çıktıdaki metrikler gözlem amaçlıdır ve fiyatlama/satın alma yapmaz.
 def run_live_research(query: str) -> list[str]:
+    """Tek canlı arama çalıştırır, kayıt ve metrik özetini yazdırır."""
     # Komut satırından tek sorguluk koşu başlatır ve bağlantıyı her durumda kapatır.
     conn = init_db()
     try:

@@ -1,3 +1,9 @@
+"""Kaynak bağlantılı kanıtları getirir ve analist incelemesine açık taslaklar hazırlar.
+
+Model metni, girdisi olan kanıtlardan ayrı tutulur; kaynak URL'leri ve zaman
+damgaları sonraki raporlar ve insan incelemesi için korunur.
+"""
+
 import json
 import sqlite3
 from typing import Any
@@ -16,6 +22,7 @@ def retrieve_relevant_evidence(
     date_end: str | None = None,
     limit: int = 100,
 ) -> dict[str, list[dict[str, Any]]]:
+    """Kapsama uyan ürün kayıtlarını ve doğrudan bağlı yorumlarını getirir."""
     # Parametreli SQL ile metin/kategori/tarih kapsamını uygular; üst sınır kayıt sayısını kısıtlar.
     # Sorgu terimleri, kategori ve tarih sınırları SQL parametreleriyle güvenli filtrelenir.
     terms = [term for term in query.strip().split() if len(term) > 1][:8]
@@ -104,6 +111,7 @@ def build_report_draft(
     analysis_criteria: str | None = None,
     campaign_context: str | None = None,
 ) -> dict[str, Any]:
+    """Rapor taslağı oluşturur ve hazırlarken kullanılan kanıt kayıtlarını korur."""
     # Ürün ve yorum kayıtlarını taslak için ortak, tarihli kanıt listesine dönüştürür.
     evidence = retrieve_relevant_evidence(
         conn,
@@ -217,6 +225,7 @@ def save_report_draft(
     analysis_criteria: str | None = None,
     campaign_context: str | None = None,
 ) -> str:
+    """Kaynaklı taslağı mevcut kanıt yeterliliği durumuyla birlikte saklar."""
     # Taslağın bağımsız URL sayısını ölçüp kanıt yeterliliğini insan incelemesine kaydeder.
     from agents import _save_or_update_pending_analysis_report
 

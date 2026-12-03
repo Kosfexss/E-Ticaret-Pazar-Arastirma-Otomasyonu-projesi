@@ -1,3 +1,9 @@
+"""Desteklenen dil modeli sağlayıcılarını yapılandırır ve yanıtlarını ortaklaştırır.
+
+İstek biçimleri burada birleştirilir; kimlik bilgisi, bağlantı veya yanıt
+bulunmadığında kanıta dayalı yerel yedek yanıt korunur.
+"""
+
 import json
 import os
 from http.client import HTTPException
@@ -32,6 +38,7 @@ _GEMINI_FALLBACK_MODELS = (
 # Katman: sağlayıcı yapılandırma. Ortam değişkenlerinden sağlayıcı/anahtar/model seçer.
 # Dönüş: (sağlayıcı, API anahtarı, model) veya gerekli sır yoksa None; anahtar değeri loglanmaz.
 def _provider_config() -> tuple[str, str, str] | None:
+    """Gizli anahtarı açığa çıkarmadan sağlayıcıyı, kimlik bilgisini ve modeli çözer."""
     provider = os.getenv("LLM_PROVIDER", "").strip().lower()
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
     gemini_key = (
@@ -64,6 +71,7 @@ def _post_json(
     headers: dict[str, str],
     payload: dict[str, Any],
 ) -> dict[str, Any] | None:
+    """Boyutu ve süresi sınırlandırılmış JSON POST gönderip çözümlenen nesneyi döndürür."""
     # JSON POST isteğini 30 saniye sınırıyla gönderir; ağ/yanıt hatasında üst katmana fallback için None verir.
     try:
         request = Request(
@@ -93,7 +101,7 @@ def generate_grounded_summary(
     evidence_payload: list[dict],
     fallback_summary: str,
 ) -> str:
-    """Generate a Turkish summary grounded only in supplied evidence."""
+    """Üretilen özeti yalnızca sağlanan kanıt kayıtlarıyla sınırla."""
     # Sağlayıcı anahtarı yoksa veya yanıt doğrulanamazsa model çıktısı yerine güvenli fallback korunur.
     config = _provider_config()
     if config is None:
@@ -186,7 +194,7 @@ def generate_grounded_summary(
 def generate_research_plan(
     query: str, selected_sources: list[str]
 ) -> dict[str, list[str]]:
-    """Route work only among the researcher's explicitly selected sources and agents."""
+    """Araştırma işini yalnızca seçilen kaynaklara ve izinli ajanlara yönlendir."""
     # Katman: workflow planlama. Araştırma sorgusu ve kullanıcının seçtiği kaynakları alır.
     # Dönüş: doğrulanmış kaynak/ajan listeleri; bozuk veya izin dışı model planında güvenli varsayılanı kullanır.
     # Model planı seçili kaynaklar ve izin verilen üç uzman ajanla sınırlandırılır.

@@ -1,11 +1,14 @@
+"""Streamlit araştırma panosunu ve analist inceleme kontrollerini görüntüler.
+
+Bu modül mevcut uygulama API'lerini sunar; veritabanı ve workflow kuralları
+kendi servis modüllerinde kalır.
+"""
+
 from datetime import datetime
 import html
 import json
 import re
-from pathlib import Path
-import uuid
 
-import connectors
 import streamlit as st
 
 from main import (
@@ -45,6 +48,7 @@ ANALYST_STATUS_LABELS = {
 # Katman: Streamlit sunum yardımcısı. Kullanıcıya gösterilecek etiket ve iç durum kodunu alır.
 # Dönüş: None; güvenli kaçışla renklendirilmiş HTML rozeti üretir, backend durumunu değiştirmez.
 def _render_status_badge(label, status):
+    """Durum kodunu güvenli HTML rozetiyle görsel olarak sunar."""
     status_classes = {
         "approved": "badge-success",
         "edited": "badge-success",
@@ -70,6 +74,7 @@ def _render_status_badge(label, status):
 # Katman: Streamlit boş durum sunumu. Başlık ve açıklama metnini alır.
 # Dönüş: None; veri yokken grafik/rapor hatası yerine erişilebilir bilgilendirme kartı gösterir.
 def _render_empty_state(title, message):
+    """Boş sonuç alanında başlık ve açıklama kartı gösterir."""
     st.markdown(
         '<div class="empty-state">'
         '<div class="empty-state-icon">—</div>'
@@ -83,6 +88,7 @@ def _render_empty_state(title, message):
 # Katman: sunum biçimlendirme. Opsiyonel ISO zaman damgasını alır.
 # Dönüş: yerel tarih-saat metni; eksik veya geçersiz girdide açık bir yer tutucu döndürür.
 def _format_timestamp(value):
+    """ISO zaman damgasını yerel gösterime çevirip hatalı değeri belirtir."""
     # ISO zaman damgasını yerel gösterime çevirir; eksik/geçersiz değeri açıkça belirtir.
     try:
         return datetime.fromisoformat(value).astimezone().strftime("%d.%m.%Y %H:%M")
@@ -93,6 +99,7 @@ def _format_timestamp(value):
 # Katman: sunum biçimlendirme. Rapor metnini alır; UUID ve teknik alan adlarını kullanıcı metnine çevirir.
 # Dönüş: görüntüleme için sadeleştirilmiş metin; veritabanındaki özgün insight değiştirilmez.
 def _format_insight(value):
+    """Teknik kimlik ve alan adlarını görüntüleme metninde kullanıcı diline çevirir."""
     # İç raporlardaki teknik kimlik ve alan adlarını kullanıcıya yönelik metinle değiştirir.
     text = re.sub(
         r"\[([0-9a-fA-F]{8})\s*\|\s*([^\]]+)\]",
@@ -305,107 +312,27 @@ st.markdown(
 # Arayüz iş kurallarını kopyalamaz; yazma/onay/rapor kararlarını ana modül ve veri katmanına yönlendirir.
 conn = get_conn()
 
-# Yeni koşu sorgusu ve kayıtlı kaynak bağlantısı ayarları.
+# Yeni koşu sorgusu ve serbest biçimli web mağazası filtresi.
 st.markdown('<div class="section-eyebrow">Yeni araştırma</div>', unsafe_allow_html=True)
 live_query = st.text_input("Araştırma Sorgusu", placeholder="Ürün adını yazın")
-registered_sources = connectors.list_registered_sources(conn)
-with st.expander("Kaynak bağlantılarını yönet", expanded=False):
-    st.caption(
-        "Dosya yolu veya entegrasyon ayarlarını JSON olarak kaydedin. "
-        "API anahtarlarını JSON içine yazmayın; eklentide ortam değişkenlerinden okuyun."
-    )
-    source_name_input = st.text_input("Yeni kaynak adı", key="new_source_name")
-    connector_keys = connectors.list_connector_keys()
-    connector_key = st.selectbox(
-        "Bağlayıcı türü", connector_keys, key="new_source_connector"
-    )
-    uploaded_source = None
-    config_default = "{}"
-    # Dosya bağlayıcısında yüklenen kaynağı uygulama veri klasöründe saklar.
-    if connector_key == "file":
-        uploaded_source = st.file_uploader(
-            "JSON veya CSV kaynak dosyası",
-            type=["json", "csv"],
-            key="new_source_file",
-        )
-        st.caption("Dosya yüklenirse uygulamanın data/source_files klasörüne kopyalanır.")
-    # API bağlayıcısında sırların yapılandırmaya yazılmaması gerektiğini kullanıcıya açıklar.
-    elif connector_key == "api_json":
-        st.caption(
-            "Yalnızca izinli API: authorized=true, HTTPS endpoint, response_path "
-            "ve field_mapping girin. "
-            "Kimlik bilgileri için headers_env içinde başlık adını ortam değişkeni "
-            "adıyla eşleyin; gizli anahtarı SQLite'a kaydetmeyin."
-        )
-        st.code(
-            '{"authorized": true, "endpoint": "https://api.example/products", '
-            '"response_path": "data.items", "field_mapping": '
-            '{"raw_title": "title", "price": "price", "raw_brand": "brand", '
-            '"source_url": "url", "reviews": "reviews"}, '
-            '"headers_env": {"Authorization": "STORE_API_AUTH"}}',
-            language="json",
-        )
-    source_config_text = st.text_area(
-        "Bağlayıcı yapılandırması (JSON)",
-        value=config_default,
-        key="new_source_config",
-    )
-    # Kaynağı kaydetmeden önce JSON nesnesini ve gerekirse yükleme hedefini doğrular.
-    # Dosya yükü yalnızca uygulamanın yerel data klasörüne yazılır; API sırları connector sınırında reddedilir.
-    if st.button("Kaynağı Kaydet", key="register_source"):
-        try:
-            if not source_name_input.strip():
-                raise ValueError("Kaynak adı boş olamaz.")
-            source_config = json.loads(source_config_text or "{}")
-            if not isinstance(source_config, dict):
-                raise ValueError("Kaynak yapılandırması JSON nesnesi olmalıdır.")
-            if connector_key == "file" and uploaded_source is not None:
-                extension = Path(uploaded_source.name).suffix.lower()
-                storage_dir = Path("data") / "source_files"
-                storage_dir.mkdir(parents=True, exist_ok=True)
-                stored_path = storage_dir / f"{uuid.uuid4().hex}{extension}"
-                stored_path.write_bytes(uploaded_source.getvalue())
-                source_config.update(
-                    {"path": str(stored_path), "format": extension.lstrip(".")}
-                )
-            connectors.register_source(
-                conn, source_name_input.strip(), connector_key, source_config
-            )
-            st.success("Kaynak kaydedildi.")
-            st.rerun()
-        except (json.JSONDecodeError, ValueError, OSError) as exc:
-            st.error(f"Kaynak kaydedilemedi: {exc}")
-
-registered_sources = connectors.list_registered_sources(conn)
-# Kaynak, kategori ve tarih kapsamı yeni koşunun aynı girdileri olarak sütunlarda düzenlenir.
-# Bu kontroller yalnızca yeni koşu girdisidir; seçilen eski koşunun kayıtlarını değiştirmez.
-source_columns = st.columns(2)
-with source_columns[0]:
-    selected_registered_sources = st.multiselect(
-        "Kayıtlı kaynak bağlantıları",
-        [source["source_name"] for source in registered_sources],
-        help="Seçilen dosya ve eklenti bağlayıcıları dört aşamalı araştırma akışına eklenir.",
-    )
-with source_columns[1]:
-    selected_source_text = st.text_area(
-        "Web mağazaları (isteğe bağlı; virgül veya satırla ayırın)",
-        placeholder="trendyol, hepsiburada\nn11, amazon",
-        height=80,
-        help=(
-            "Boş bırakılırsa genel web araması yapılır. Site adları isteğe bağlı "
-            "filtrelerdir; birden fazla site için sayı sınırı yoktur."
-        ),
-    )
-filter_columns = st.columns([1.4, 1, 1, 1])
+# Kaldırılan kayıtlı kaynak seçicisinin varsayılanı boştur; kategori ve tarih yeni koşu kapsamını belirler.
+selected_registered_sources: list[str] = []
+selected_source_text = st.text_area(
+    "Web mağazaları (isteğe bağlı; virgül veya satırla ayırın)",
+    placeholder="trendyol, hepsiburada\nn11, amazon",
+    height=80,
+    help=(
+        "Boş bırakılırsa genel web araması yapılır. Site adları isteğe bağlı "
+        "filtrelerdir; birden fazla site için sayı sınırı yoktur."
+    ),
+)
+filter_columns = st.columns([1.4, 1, 1])
 with filter_columns[0]:
     selected_category = st.text_input("Kategori kapsamı (isteğe bağlı)")
 with filter_columns[1]:
     date_start_value = st.date_input("Başlangıç tarihi", value=None)
 with filter_columns[2]:
     date_end_value = st.date_input("Bitiş tarihi", value=None)
-with filter_columns[3]:
-    st.markdown("**Kapsam**")
-    st.caption("Kaynak listesi isteğe bağlıdır; kategori ve tarih kapsamı koşuya eklenir.")
 analysis_columns = st.columns(2)
 with analysis_columns[0]:
     analysis_criteria = st.text_area(
@@ -433,8 +360,7 @@ if st.button("Web'den Ara ve Analiz Et"):
     ):
         st.warning("Başlangıç tarihi bitiş tarihinden sonra olamaz.")
     else:
-        # Kayıtlı adapter'ları ve kullanıcı alan adı filtrelerini tek kaynak listesinde birleştirir.
-        # Kaynak seçilmemişse mevcut arayüz varsayılan web araması davranışını sürdürür.
+        # Kaldırılan kayıtlı kaynak seçicisinin varsayılanı boş kalır; web filtreleri korunur.
         selected_sources = list(selected_registered_sources) + [
             source.strip()
             for source in re.split(r"[,\r\n]+", selected_source_text)
@@ -842,7 +768,7 @@ with tab2:
         SELECT record_id, source_name, source_url, raw_title, raw_brand, raw_model,
                raw_variant, raw_category,
                price, currency, rating_avg, review_count, match_confidence,
-               review_status, data_quality_flags, fetched_at
+               review_status, fetched_at
         FROM raw_product_records
         WHERE run_id = ? AND review_status = 'needs_review'
         ORDER BY match_confidence IS NULL, match_confidence ASC, fetched_at DESC
@@ -881,12 +807,6 @@ with tab2:
                         f"Puan: {rec['rating_avg'] if rec['rating_avg'] is not None else 'yok'} · "
                         f"Yorum sayısı: {rec['review_count'] if rec['review_count'] is not None else 'yok'}"
                     )
-                try:
-                    quality_flags = json.loads(rec["data_quality_flags"] or "[]")
-                except (TypeError, json.JSONDecodeError):
-                    quality_flags = ["geçersiz veri kalite işaretleri"]
-                if quality_flags:
-                    st.warning("Veri kontrolü: " + ", ".join(quality_flags))
                 if rec["match_confidence"] is not None:
                     st.write(f"**Eşleşme güveni:** {rec['match_confidence']:.0%}")
                 if rec["source_url"]:
@@ -1200,52 +1120,6 @@ with tab3:
                     )
                 if evidence.get("review_text"):
                     st.caption(f"Yorum kanıtı: {evidence['review_text'][:500]}")
-
-    st.subheader("Ajan çalışma izleri")
-    traces = conn.execute(
-        """
-        SELECT agent_name, input_payload, output_payload, source_refs, status,
-               error_message, started_at, completed_at
-        FROM agent_traces
-        WHERE run_id = ?
-        ORDER BY started_at DESC
-        """,
-        (active_run_id,),
-    ).fetchall()
-    if not traces:
-        _render_empty_state(
-            "Ajan izi bulunamadı",
-            "Ajanların girdi, çıktı ve kaynak izleri burada görüntülenecek.",
-        )
-    # Ajan izleri girdi, çıktı, kaynaklar, hata ve tamamlanma zamanı olarak açılır.
-    # Geçersiz JSON ham haliyle hata etiketi altında tutulur; iz verisi sessizce kaybolmaz.
-    for trace in traces:
-        trace_status = str(trace["status"] or "unknown")
-        status_icon = "✅" if trace_status in {"completed", "success"} else "⚠️"
-        with st.expander(
-            f"{status_icon} {trace['agent_name']} · {trace_status} · "
-            f"{_format_timestamp(trace['started_at'])}",
-            expanded=False,
-        ):
-            _render_status_badge(trace_status, trace_status)
-            trace_payload = {}
-            for payload_key, column_name, fallback in (
-                ("input", "input_payload", "{}"),
-                ("output", "output_payload", "null"),
-                ("sources", "source_refs", "[]"),
-            ):
-                try:
-                    trace_payload[payload_key] = json.loads(
-                        trace[column_name] or fallback
-                    )
-                except (TypeError, json.JSONDecodeError) as exc:
-                    trace_payload[payload_key] = {
-                        "parse_error": str(exc),
-                        "raw": trace[column_name],
-                    }
-            trace_payload["error"] = trace["error_message"]
-            trace_payload["completed_at"] = _format_timestamp(trace["completed_at"])
-            st.json(trace_payload, expanded=False)
 
 with tab4:
     # Geçmiş koşuların sayıları ve paylaşım durumu bu salt okunur alanda listelenir.

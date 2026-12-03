@@ -1,3 +1,9 @@
+"""Araştırma koşuları için ürün kanıtlarını toplar, eşleştirir ve analiz eder.
+
+Ajan işlevleri bulguların kaynak bağlantılarını korur ve raporları insan
+incelemesi için beklemede bırakır.
+"""
+
 import ipaddress
 import json
 import logging
@@ -62,6 +68,7 @@ RATING_PATTERNS = (
 # Katman: ajan veri hazırlığı. Metin girdisinden TL/TRY tutar adaylarını ayrıştırır.
 # Dönüş: son geçerli pozitif ve sonlu fiyat veya None; başlık/yıl parçalarının yanlış fiyat olmasını sınırlar.
 def _parse_price(text: str) -> float | None:
+    """Metinde açıkça bulunan son geçerli pozitif TL/TRY tutarını çıkarır."""
     # Metindeki fiyat adaylarını yerel sayı biçimlerine göre çözüp son geçerli tutarı seçer.
     prices: list[tuple[int, float]] = []
     for match in PRICE_PATTERN.finditer(text):
@@ -128,6 +135,7 @@ def _parse_rating(text: str) -> float | None:
 # Katman: canlı kaynak kanıtı sınıflama. Arama özeti metnini alır; yorum/puan göstergesi varsa True döndürür.
 # Ürün arama özetinin yorum kaydı olarak eklenmesini yalnızca anahtar terim veya puan kalıbı destekler.
 def _is_review_snippet(text: str) -> bool:
+    """Yorum göstergesi veya açık puan içeren arama metnini tanır."""
     # Arama metninde yorum veya puan göstergesi varsa kanıt adayı sayar.
     return bool(REVIEW_PATTERN.search(text) or _parse_rating(text) is not None)
 
@@ -231,6 +239,7 @@ class _ProductPageParser(HTMLParser):
     """Collect bounded page text, metadata tags, and JSON-LD script contents."""
 
     def __init__(self) -> None:
+        """Sayfa metni ve yapılandırılmış metaveri için sınırlı tamponları hazırlar."""
         super().__init__(convert_charrefs=True)
         self.meta_values: list[tuple[str, str]] = []
         self.json_ld_scripts: list[str] = []
@@ -244,6 +253,7 @@ class _ProductPageParser(HTMLParser):
         tag: str,
         attrs: list[tuple[str, str | None]],
     ) -> None:
+        """İlgili metaveriyi toplar ve script/style bölgelerini izler."""
         attributes = {key.lower(): value for key, value in attrs if value is not None}
         itemprop = attributes.get("itemprop")
         if itemprop and attributes.get("content"):
@@ -267,6 +277,7 @@ class _ProductPageParser(HTMLParser):
             self._ignored_depth += 1
 
     def handle_endtag(self, tag: str) -> None:
+        """JSON-LD yakalamayı kapatır ve yok sayılan sayfa bölgesinden çıkar."""
         if tag.lower() == "script" and self._json_ld_parts is not None:
             self.json_ld_scripts.append("".join(self._json_ld_parts))
             self._json_ld_parts = None
@@ -274,6 +285,7 @@ class _ProductPageParser(HTMLParser):
             self._ignored_depth -= 1
 
     def handle_data(self, data: str) -> None:
+        """Görünür metni ve JSON-LD içeriğini tanımlı sınırlar içinde saklar."""
         if self._json_ld_parts is not None:
             self._json_ld_parts.append(data)
         elif not self._ignored_depth and self._text_length < 50000:
@@ -303,6 +315,7 @@ def _is_public_hostname(hostname: str, port: int) -> bool:
 
 
 def _is_public_http_url(url: str) -> bool:
+    """URL'nin HTTP(S) kullandığını ve yalnızca genel adreslere çözüldüğünü denetler."""
     try:
         parsed_url = urlparse(url)
         if (
@@ -322,6 +335,7 @@ class _PublicRedirectHandler(HTTPRedirectHandler):
     """Follow only redirects that remain on publicly routable HTTP(S) hosts."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Yönlendirmeyi yalnızca genel erişimli HTTP(S) hedeflerine izler."""
         target_url = urljoin(req.full_url, newurl)
         if not _is_public_http_url(target_url):
             return None
@@ -332,6 +346,7 @@ _PRODUCT_PAGE_OPENER = build_opener(_PublicRedirectHandler())
 
 
 def _structured_price(value: Any) -> float | None:
+    """Yapılandırılmış fiyatı ortak fiyat ayrıştırıcısıyla standartlaştırır."""
     if value is None:
         return None
     # Sayı biçimi TL ayrıştırıcısıyla normalize edilir; gerçek para birimi ayrı saklanır.
@@ -339,6 +354,7 @@ def _structured_price(value: Any) -> float | None:
 
 
 def _structured_rating(value: Any, scale: Any = None) -> float | None:
+    """Yapılandırılmış puanı uygulamanın beşli ölçeğine dönüştürür."""
     if value is None:
         return None
     try:
@@ -355,6 +371,7 @@ def _structured_rating(value: Any, scale: Any = None) -> float | None:
 
 
 def _extract_page_product_data(page_html: str) -> dict[str, Any]:
+    """HTML'den görünür metni ve açık ürün fiyatı/puan metaverisini çıkarır."""
     parser = _ProductPageParser()
     parser.feed(page_html)
     page_text = " ".join(parser.text_parts)
@@ -422,6 +439,7 @@ def _extract_page_product_data(page_html: str) -> dict[str, Any]:
 
 
 def _fetch_product_page_data(url: str) -> dict[str, Any] | None:
+    """Genel erişimli ürün sayfasını alıp ayrıştırır; erişilemiyorsa None döndürür."""
     if not _is_public_http_url(url):
         return None
     request = Request(
@@ -850,6 +868,7 @@ def collect_live_market_data(
 # Katman: ortak eşleştirme normalizasyonu. Opsiyonel metni alır; küçük harfli, tek boşluklu metin döndürür.
 # Aynı başlık/kaynak değerlerini farklı boşluk ve büyük-küçük harf yazımlarına rağmen karşılaştırmayı sağlar.
 def normalize_text(value: str | None) -> str:
+    """Tutarlı metin karşılaştırmaları için boşluk ve harf biçimini standartlaştırır."""
     # Karşılaştırma öncesi metni küçük harf ve tek boşluk biçimine getirir.
     if not value:
         return ""
@@ -859,6 +878,7 @@ def normalize_text(value: str | None) -> str:
 # Katman: workflow temizleme adımı. Ham kayıt ve koşu içi yinelenen anahtar setini alır.
 # Dönüş: temizlenmiş kopya; eksik/bozuk alanları ve aynı kaynak-gün-başlık tekrarlarını kalite bayrağına taşır.
 def clean_and_flag_record(record: dict, existing_titles: set[str]) -> dict:
+    """Eksik alan ve tekrar kalite işaretleri eklenmiş temiz kaydı döndürür."""
     # Ham ürün alanlarını temizler, fiyatı doğrular ve veri kalitesi/tekrar işaretlerini üretir.
     stored_flags = record.get("data_quality_flags")
     flags = json.loads(stored_flags) if isinstance(stored_flags, str) else stored_flags or []
@@ -939,6 +959,7 @@ def clean_and_flag_record(record: dict, existing_titles: set[str]) -> dict:
 def get_or_create_canonical_product(
     conn: sqlite3.Connection, item: dict
 ) -> tuple[str, float]:
+    """Ürünü kanonik kayda bağlar veya güven puanıyla yeni bir kayıt oluşturur."""
     # Marka/model eşleşmesine daha yüksek güven verir; başlık eşleşmesini yedek olarak kullanır.
     brand = item.get("raw_brand")
     model = item.get("raw_model")
@@ -1005,6 +1026,7 @@ def get_or_create_canonical_product(
 # Katman: workflow 2. adım / kayıt temizleme. SQLite bağlantısı ile run_id alır.
 # Dönüş: normalize edilmiş kayıt özeti listesi; değişen alanları ve kalite işaretlerini veritabanına yazar.
 def clean_records(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """Koşudaki kayıtları temizler; standart alanları ve işaretleri saklar."""
     # Koşudaki kayıtları kronolojik temizler, kalite bayraklarını ve normalize alanları kaydeder.
     rows = conn.execute(
         """
@@ -1074,6 +1096,7 @@ def clean_records(conn: sqlite3.Connection, run_id: str) -> list[dict]:
 # Katman: workflow 3. adım / ürün eşleştirme. Bağlantı ve run_id ile koşu kayıtlarını kanonik ürüne bağlar.
 # Dönüş: eşleşme kimliği, güveni ve inceleme durumu listesi; düşük güven/kalite sorunu insan incelemesine gider.
 def match_records(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """Koşu kayıtlarını kanonik ürünlere bağlar ve inceleme durumlarını belirler."""
     # Her ham kaydı kanonik ürüne bağlar ve otomatik karar/insan incelemesi durumunu belirler.
     rows = conn.execute(
         """
@@ -1125,6 +1148,7 @@ def match_records(conn: sqlite3.Connection, run_id: str) -> list[dict]:
 # Katman: geriye uyumlu workflow yardımcısı. Bağlantı ve koşu kimliğini alır.
 # Dönüş: temizleme ve eşleştirme sonuçları; her iki kayıt adımını mevcut sırada yürütür.
 def run_workflow_step(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """Mevcut temizleme ve kanonik eşleştirme adımlarını sırasıyla çalıştırır."""
     # Tek çağrıda önce temizleme, sonra eşleştirme adımlarını tamamlar.
     clean_records(conn, run_id)
     return match_records(conn, run_id)
@@ -1141,6 +1165,7 @@ def save_analysis_report(
     evidence_status: str = "unknown",
     evidence_notes: str | None = None,
 ) -> str:
+    """Ajan bulgusunu analist incelemesi bekleyen bir rapor olarak saklar."""
     # Yeni ajan bulgusunu varsayılan olarak insan incelemesi bekleyen rapor olarak saklar.
     report_id = str(uuid.uuid4())
     conn.execute(
@@ -1175,6 +1200,7 @@ def _save_or_update_pending_analysis_report(
     evidence_status: str = "unknown",
     evidence_notes: str | None = None,
 ) -> str:
+    """Bekleyen raporu günceller veya analist kararını ezmeden yenisini oluşturur."""
     # Bekleyen raporu günceller; daha önce karara bağlanmış raporların geçmişini değiştirmez.
     reports = conn.execute(
         """
@@ -1219,6 +1245,7 @@ def _save_or_update_pending_analysis_report(
 # Katman: uzman ajan 1 / ürün-kategori özeti. Bağlantı ve koşu kapsamını alır.
 # Dönüş: rapor kimliği; kategori/tarih filtreli ürünleri kaynak URL'si, zaman ve kalite bilgisiyle özetler.
 def run_product_category_agent(conn: sqlite3.Connection, run_id: str) -> str:
+    """Araştırma koşusu için kaynak bağlantılı ürün ve kategori özeti oluşturur."""
     # Kategori/tarih kapsamındaki yinelenmeyen ürün kayıtlarını kaynaklarıyla özetler.
     run = conn.execute(
         """
@@ -1314,6 +1341,7 @@ def run_product_category_agent(conn: sqlite3.Connection, run_id: str) -> str:
 # Dönüş: kanıtlı rapor kimliği; aynı kaynak içindeki tarih değişimini kaynaklar arası farktan ayırır.
 # Bu ajan yalnızca gözlemleri karşılaştırır; otomatik fiyatlama, satın alma veya mağaza değişikliği yapmaz.
 def run_price_competitor_agent(conn: sqlite3.Connection, run_id: str) -> str:
+    """Gözlenen ürün fiyatlarını karşılaştırır ve rapor kimliğini döndürür."""
     # Eşleşmiş ürünlerin fiyatlarını para birimi ve kaynak bazında karşılaştırır.
     run = conn.execute(
         """
@@ -1502,6 +1530,7 @@ def run_price_competitor_agent(conn: sqlite3.Connection, run_id: str) -> str:
 # Katman: yorum kanıtı erişimi. SQLite bağlantısı ve run_id alır; kategori/tarih kapsamını uygular.
 # Dönüş: ürün kaydına bağlı yorum sözlükleri; kaynak URL, yayın tarihi ve edinim zamanı birlikte korunur.
 def retrieve_evidence_reviews(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """Koşu kapsamındaki yinelenmeyen ürün kayıtlarına bağlı yorumları döndürür."""
     # Yorumları koşu, kategori ve tarih kapsamıyla ürün kayıtlarına bağlayarak getirir.
     run = conn.execute(
         """
@@ -1543,6 +1572,7 @@ def retrieve_evidence_reviews(conn: sqlite3.Connection, run_id: str) -> list[dic
 # Katman: yerel yorum analizi. Yorum kanıtı listesini alır; birden çok belgede görülen ilk beş terimi döndürür.
 # Tek bir uzun yorumu yaygın tema gibi göstermemek için belge başına terim kümesi sayılır.
 def _review_theme_terms(evidences: list[dict]) -> list[str]:
+    """Her yorumu terim başına bir kez sayarak yinelenen yorum terimlerini bulur."""
     # Yorum metinlerinden durak kelimeleri çıkarıp birden çok yorumda tekrarlanan terimleri seçer.
     stop_words = {
         "ama", "artık", "ben", "bir", "çok", "daha", "de", "en", "gibi",
@@ -1570,6 +1600,7 @@ def _review_theme_terms(evidences: list[dict]) -> list[str]:
 # Katman: yorum alan normalizasyonu. Kanıt listesindeki JSON aspect alanlarını alır.
 # Dönüş: geçerli, tekil ve alfabetik sıralı en çok sekiz özellik etiketi.
 def _review_aspects(evidences: list[dict]) -> list[str]:
+    """Yorum kanıtından çözümlenen tekil özellik etiketlerini döndürür."""
     # JSON biçimindeki özellik etiketlerini güvenli biçimde tekilleştirir.
     aspects: set[str] = set()
     for evidence in evidences:
@@ -1593,6 +1624,7 @@ def _review_aspects(evidences: list[dict]) -> list[str]:
 # Dönüş: rapor kimliği; LLM varsa yalnızca sağlanan yorum kanıtına dayanır, yoksa yerel özeti kullanır.
 # Kanıt yokluğu veya üçten az yorum yeterlilik notuna yansır ve rapor insan onayını bekler.
 def run_review_demand_rag_agent(conn: sqlite3.Connection, run_id: str) -> str:
+    """Kaynak kanıtlarını koruyarak yorum temelli bulgu oluşturur."""
     # Yorum kanıtı yoksa iddia üretmez; varsa puanları/temaları bağlamlı taslağa taşır.
     run = conn.execute(
         "SELECT analysis_criteria FROM research_runs WHERE run_id = ?",
@@ -1687,15 +1719,18 @@ def run_review_demand_rag_agent(conn: sqlite3.Connection, run_id: str) -> str:
 # Katman: nesne tabanlı ajan cepheleri. Her sınıf DB bağlantısını saklayıp fonksiyon tabanlı ajanlara yönlendirir.
 # Mevcut workflow çağrılarıyla uyumludur; ayrı bir veri işleme veya karar mantığı eklemez.
 class ProductCategoryAgent:
+    """Ürün temizleme, eşleştirme ve kategori analizi için uyumluluk cephesi."""
     # Ajan örneği aynı bağlantıyı sonraki run()/clean_and_match() çağrılarında kullanır.
     # Girdi: açık SQLite bağlantısı; dönüş: bağlantıyı saklayan ürün/kategori ajanı örneği.
     def __init__(self, conn: sqlite3.Connection):
+        """Bu ajan örneğinin kullanacağı veritabanı bağlantısını bağlar."""
         # Yeni bağlantı açmadan workflow tarafından verilen bağlantıyı kullanır.
         self.conn = conn
 
     # Girdi: koşu kimliği; dönüş: temizlenmiş/eşleştirilmiş kayıt listesi.
     # Workflow temizleme ve eşleştirme fonksiyonlarını aynı ajan bağlantısıyla art arda çağırır.
     def clean_and_match(self, run_id: str) -> list[dict]:
+        """Araştırma koşusuna ait kayıtları temizler ve eşleştirir."""
         # Kayıt normalizasyonu ve kanonik ürün eşleştirmesini ardışık uygular.
         clean_records(self.conn, run_id)
         return match_records(self.conn, run_id)
@@ -1703,35 +1738,42 @@ class ProductCategoryAgent:
     # Girdi: koşu kimliği; dönüş: ürün-kategori rapor ID'si.
     # Rapor üretimini fonksiyon tabanlı uzman ajanına yönlendirir.
     def run(self, run_id: str) -> str:
+        """Ürün-kategori analizini çalıştırır ve rapor kimliğini döndürür."""
         # Analiz ve rapor yazma mantığı, mevcut ortak ajan fonksiyonunda kalır.
         return run_product_category_agent(self.conn, run_id)
 
 
 # Katman: uzman ajan cephe sınıfı. Bağlantıyı örnekte tutup koşu bazlı fiyat raporunu sunar.
 class PriceCompetitorAgent:
+    """Kaynak bağlantılı fiyat karşılaştırması için uyumluluk cephesi."""
     # Fiyat karşılaştırma ajanına kullanılacak SQLite bağlantısını bağlar.
     # Girdi: SQLite bağlantısı; dönüş: bu bağlantıyı saklayan ajan örneği.
     def __init__(self, conn: sqlite3.Connection):
+        """Bu ajan örneğinin kullanacağı veritabanı bağlantısını bağlar."""
         # Aynı bağlantı run() çağrılarında doğrudan kullanılır.
         self.conn = conn
 
     # Girdi: koşu kimliği; dönüş: fiyat ajanının oluşturduğu veya güncellediği rapor ID'si.
     # Asıl karşılaştırma ve kanıt bağlama run_price_competitor_agent içinde yapılır.
     def run(self, run_id: str) -> str:
+        """Fiyat karşılaştırmasını çalıştırır ve rapor kimliğini döndürür."""
         # Bu cephe fiyatlama işlemi yapmaz; yalnızca rapor analizini çağırır.
         return run_price_competitor_agent(self.conn, run_id)
 
 
 # Katman: uzman ajan cephe sınıfı. Bağlantıyı örnekte tutup RAG yorum raporunu sunar.
 class ReviewDemandAgent:
+    """Kanıta dayalı yorum analizi için uyumluluk cephesi."""
     # Yorum ve talep ajanına kullanılacak SQLite bağlantısını bağlar.
     # Girdi: SQLite bağlantısı; dönüş: bu bağlantıyı saklayan ajan örneği.
     def __init__(self, conn: sqlite3.Connection):
+        """Bu ajan örneğinin kullanacağı veritabanı bağlantısını bağlar."""
         # Aynı bağlantı RAG kanıtı sorgusu ve rapor kaydı için yeniden kullanılır.
         self.conn = conn
 
     # Girdi: koşu kimliği; dönüş: RAG yorum ajanının oluşturduğu veya güncellediği rapor ID'si.
     # Asıl kanıt toplama ve özetleme run_review_demand_rag_agent içinde yapılır.
     def run(self, run_id: str) -> str:
+        """Yorum analizini çalıştırır ve rapor kimliğini döndürür."""
         # İnsan incelemesi bekleyen rapor sürümünü güncelleme kuralı hedef fonksiyondadır.
         return run_review_demand_rag_agent(self.conn, run_id)

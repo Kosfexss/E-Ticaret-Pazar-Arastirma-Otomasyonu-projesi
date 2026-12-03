@@ -1,3 +1,9 @@
+"""Ürün pazarı araştırma koşusunun aşamalarını mevcut sırayla yönetir.
+
+Toplama, normalizasyon, eşleştirme, uzman analizleri, sıralama ve denetim
+olayları, kendi iş kuralları değiştirilmeden burada koordine edilir.
+"""
+
 import json
 import logging
 import math
@@ -30,7 +36,7 @@ def _reuse_previous_query_records(
     category: str | None,
     max_results: int,
 ) -> tuple[list[str], str | None]:
-    """Copy rankable, source-linked records from the latest matching completed run."""
+    """En son eşleşen tamamlanmış koşudaki geçerli kaynaklı kayıtları yeniden kullanır."""
     generic_sources = {
         "canlı web araması",
         "web araması",
@@ -180,6 +186,7 @@ def run_research_workflow(
     collect: bool = False,
     max_results: int = 6,
 ) -> dict[str, Any]:
+    """Bir koşu için toplama, kayıt işleme, analiz ve durum takibini yürütür."""
     # Seçili kaynak ve kapsamı doğrulayıp toplama, temizleme, eşleştirme ve analiz adımlarını yürütür.
     run = conn.execute(
         "SELECT * FROM research_runs WHERE run_id = ?",
@@ -217,6 +224,7 @@ def run_research_workflow(
     ) -> str:
         # İç yardımcı: ajan adı, izlenecek giriş ve çalıştırılabilir operasyonu alır; report_id döndürür.
         # Başarı/hata yollarının ikisinde de kaynak, payload ve çalışma zamanlarını agent_traces'e yazar.
+        """Ajan çağrısını mevcut iz ve hata kaydı düzeniyle çalıştırır."""
         trace_id = str(uuid.uuid4())
         started_at = now_iso()
         # Rapor kanıtlarını iz kaydına aktarılabilir JSON listesi olarak çözer.
@@ -497,7 +505,7 @@ def rank_run_records(
     conn: sqlite3.Connection,
     run_id: str,
 ) -> dict[str, Any]:
-    """Build read-only price and rating top-ten rankings for one research run."""
+    """Bir araştırma koşusunun salt okunur fiyat ve puan ilk on sıralamasını döndürür."""
     run = conn.execute(
         """
         SELECT researcher_query, selected_sources, selected_category,
@@ -525,6 +533,7 @@ def rank_run_records(
     has_date_filter = bool(run["date_range_start"] or run["date_range_end"])
 
     def has_valid_observation_date(observation: str) -> bool:
+        """Gözlem metninin geçerli ISO tarihine sahip olup olmadığını döndürür."""
         try:
             date.fromisoformat(observation[:10])
         except ValueError:
@@ -532,6 +541,7 @@ def rank_run_records(
         return True
 
     def is_within_date_range(observation: str) -> bool:
+        """Geçerli gözlem tarihinin seçili tarih aralığında olup olmadığını denetler."""
         observation_day = observation[:10]
         if not has_valid_observation_date(observation):
             return False
@@ -710,6 +720,7 @@ def rank_run_records(
         )
 
     def top_ten(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Sıralı adayların ilk onuna birden başlayan sıra numarası ekler."""
         return [
             {"rank": index, **item}
             for index, item in enumerate(items[:10], start=1)
@@ -734,6 +745,7 @@ def run_workflow(
     collect: bool = False,
     max_results: int = 6,
 ) -> dict[str, Any]:
+    """Eski workflow giriş noktasını doğrudan uyumluluk yönlendirmesi olarak korur."""
     # Önceki çağrı noktaları için ana workflow fonksiyonuna uyumlu yönlendirme sağlar.
     return run_research_workflow(
         conn, run_id, collect=collect, max_results=max_results

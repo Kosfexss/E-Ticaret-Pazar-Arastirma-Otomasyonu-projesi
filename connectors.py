@@ -1,3 +1,9 @@
+"""Kayıtlı dosya, API ve web aramalarını ortak ürün şemasına uyarlar.
+
+Kaynak doğrulaması ve kaynağa özgü ayrıştırma ortak bağlayıcı arayüzünün arkasında
+tutularak iş akışının belirli biçimlere bağımlı olması önlenir.
+"""
+
 import csv
 import json
 import logging
@@ -58,6 +64,7 @@ def resolve_site_name(value: str) -> tuple[str, str]:
 def register_source_connector(
     connector_key: str, connector: SourceConnector
 ) -> None:
+    """Çağrılabilir bağlayıcıyı kayıtlı kaynakların kullandığı anahtarla kaydeder."""
     # Girdi: boş olmayan bağlayıcı anahtarı ve çağrılabilir adapter; dönüş: None.
     # Geçersiz anahtar veya çağrılamayan adapter kaydını erken reddeder.
     if not connector_key.strip() or not callable(connector):
@@ -71,6 +78,7 @@ def register_source(
     connector_key: str,
     config: dict[str, Any],
 ) -> str:
+    """Kaynak yapılandırmasını doğrular ve kimlik bilgilerini saklamadan kaydeder."""
     # Katman: kaynak yapılandırma sınırı. Ad/adapter/config alır; izinli adapter ve sır güvenliğini doğrular.
     # Dönüş: veritabanındaki kaynak kimliği; gizli anahtarların kalıcı config'e yazılmasına izin verilmez.
     # Sır kontrolü iç içe alanlara iner; endpoint sorgusunda da token türü anahtarları kalıcılaştırmayı engeller.
@@ -86,6 +94,7 @@ def register_source(
     # İç yardımcı: iç içe dict/list değerlerinde sır benzeri alan adlarını arar; headers_env istisnadır.
     # Dönüş: kimlik bilgisi saptandıysa True; değerleri değil yalnızca anahtar adlarını denetler.
     def contains_credential(value: Any) -> bool:
+        """İç içe yapılandırmada sır benzeri alan adlarının bulunup bulunmadığını döndürür."""
         if isinstance(value, dict):
             for key, item in value.items():
                 if key == "headers_env":
@@ -115,6 +124,7 @@ def register_source(
 
 
 def list_registered_sources(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Etkin kayıtlı kaynakları görünen adlarına göre sıralı döndürür."""
     # Katman: kaynak okuma. DB bağlantısını alır; yalnızca etkin bağlayıcıları sözlük listesi döndürür.
     # Arayüz ve workflow için kaynak adlarını alfabetik sırada sunar.
     # Arayüz ve workflow için yalnızca etkin kaynakları adlarına göre sıralar.
@@ -132,6 +142,7 @@ def list_registered_sources(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def list_connector_keys() -> list[str]:
+    """Kayıtlı bağlayıcı anahtarlarını belirli ve tutarlı sırada döndürür."""
     # Katman: adapter keşfi. Parametre almaz; bellekte kayıtlı bağlayıcı anahtarlarını sıralı döndürür.
     # Arayüze kaydedilmiş bağlayıcı türlerini deterministik sırada verir.
     return sorted(_SOURCE_CONNECTORS)
@@ -140,6 +151,7 @@ def list_connector_keys() -> list[str]:
 def _file_connector(
     conn: sqlite3.Connection, run_id: str, config: dict[str, Any]
 ) -> list[str]:
+    """Yapılandırılmış JSON veya CSV dosyasını ürün kaydı olarak içe aktarır."""
     # Katman: dosya adapter'ı. SQLite bağlantısı, koşu kimliği ve path/format config'ini alır.
     # Dönüş: JSON/CSV içe aktarma yollarının eklediği ürün record_id listesi; desteklenmeyen format hata verir.
     # Dosya bağlayıcısı, uzantıya göre mevcut JSON/CSV içe aktarma yollarını çağırır.
@@ -157,6 +169,7 @@ def _file_connector(
 def _web_search_connector(
     conn: sqlite3.Connection, run_id: str, config: dict[str, Any]
 ) -> list[str]:
+    """Ortak web arama bağlayıcısı üzerinden canlı ürün kanıtı toplar."""
     # Katman: web adapter'ı. Koşu config'inden sorgu/kaynak/kategori/sonuç sınırını çözer.
     # Dönüş: canlı toplayıcının eklediği kayıt kimlikleri; ortak adapter sözleşmesine uyar.
     # Canlı web toplamasını ortak adapter arayüzüyle çağırır.
@@ -175,6 +188,7 @@ def _web_search_connector(
 
 
 def _api_response_path(payload: Any, response_path: str) -> Any:
+    """JSON içindeki noktalı alan yolunu izleyerek karşılık gelen değeri bulur."""
     # Katman: API yanıt uyarlama. JSON payload ve noktalı alan yolu alır; ara değeri döndürür.
     # Sayısal yol bileşeni liste indeksi, diğer bileşenler nesne anahtarı olarak yorumlanır.
     # Noktalı yol bileşenlerini JSON nesneleri ve sayısal liste indekslerinde izler.
@@ -192,15 +206,19 @@ def _api_response_path(payload: Any, response_path: str) -> Any:
 
 # Katman: API taşıma güvenliği. urllib redirect davranışını kapatarak ilk endpoint sınırını korur.
 class _NoRedirect(HTTPRedirectHandler):
+    """API isteklerinde otomatik yönlendirmeyi devre dışı bırakan handler."""
+
     # Katman: HTTP güvenlik sınırı. API isteğinde yönlendirme hedefinin otomatik izlenmesini engeller.
     # Girdi: standart urllib redirect parametreleri; dönüş: None, böylece hedefe ikinci istek gönderilmez.
     # API yönlendirmelerini takip etmeyerek ilk HTTPS endpoint sınırını korur.
     def redirect_request(self, req, fp, code, msg, headers, new_url):
+        """Yeni istek üretmeyerek yönlendirmeyi çağırana hata olarak bırakır."""
         # Standart redirect handler arayüzü için yeni istek üretmez; üst katman HTTP hatasını görür.
         return None
 
 
 def _fetch_api_json(config: dict[str, Any]) -> Any:
+    """Kimlik bilgisi içermeyen HTTPS adresinden boyutu sınırlı JSON yanıtı alır."""
     # Katman: dış API taşıma. HTTPS endpoint ve ortam değişkeni adıyla eşlenmiş başlıkları alır.
     # Dönüş: boyutu sınırlandırılmış JSON değeri; URL içi sır, yönlendirme ve hatalı yanıt reddedilir.
     # Yalnızca kimlik bilgisi içermeyen HTTPS adresini ve ortamdan alınan başlık sırlarını kullanır.
@@ -255,6 +273,7 @@ def _fetch_api_json(config: dict[str, Any]) -> Any:
 def _api_json_connector(
     conn: sqlite3.Connection, run_id: str, config: dict[str, Any]
 ) -> list[str]:
+    """İzinli JSON API yanıtını ürün kayıtlarına dönüştürür."""
     # Katman: yetkili API adapter'ı. Alan eşlemesini ve response_path'i ortak ürün importuna uygular.
     # Dönüş: eklenen record_id listesi; yalnızca authorized=true olarak işaretlenmiş API çalıştırılır.
     # Yetkili API yanıtını alan eşlemesiyle ortak ham ürün şemasına dönüştürür.
@@ -397,6 +416,7 @@ def collect_selected_sources(
 
 
 def _pick_first(row: dict[str, Any], keys: list[str], default: Any = None) -> Any:
+    """Aday alan adları içinden ilk mevcut ve boş olmayan değeri seçer."""
     # Katman: kaynak alan normalizasyonu. Satır, alan adı adayları ve varsayılanı alır.
     # Dönüş: ilk mevcut ve boş olmayan değer; kaynaklar arası isim farkını tek şemaya indirger.
     # Farklı kaynak şemalarındaki eşdeğer alan adlarından ilk dolu değeri seçer.
@@ -407,6 +427,7 @@ def _pick_first(row: dict[str, Any], keys: list[str], default: Any = None) -> An
 
 
 def _parse_price(value: Any) -> float | None:
+    """Yerel sayı gösterimlerini pozitif ve sonlu fiyat değerine dönüştürür."""
     # Katman: veri dönüşümü. Metin/sayısal fiyatı alır; pozitif ve sonlu float veya None döndürür.
     # Yerel binlik/ondalık ayraçları ayrıştırılamazsa güvenli biçimde fiyatı boş bırakır.
     # Para birimi işaretlerini ayıklar ve yerel ondalık/binlik ayraçlarını sayıya çevirir.
@@ -448,6 +469,7 @@ def _parse_price(value: Any) -> float | None:
 
 
 def _parse_rating(value: Any) -> int | None:
+    """Verilen yorum puanı için mevcut boş-girdi davranışını uygular."""
     # Katman: yorum verisi dönüşümü. Herhangi bir puan değerini alır; bu mevcut gövde yalnızca
     # boş girdide açıkça None döndürür ve dolu girdiye ayrıca dönüş tanımlamaz.
     if value is None or str(value).strip() == "":
@@ -455,6 +477,7 @@ def _parse_rating(value: Any) -> int | None:
 
 
 def _parse_average_rating(value: Any) -> float | None:
+    """Ürün ortalama puanını 0–5 aralığında sayısal değere dönüştürür."""
     # Katman: ürün puanı dönüşümü. Kaynak puanını 0–5 aralığında float'a çevirir veya None döndürür.
     # Ürün ortalama puanını 0–5 aralığında sayısal değere çevirir.
     if value is None or str(value).strip() == "":
@@ -478,6 +501,7 @@ def import_products_from_list(
     default_source_name: str = "Dosya İçe Aktarımı",
     default_source_url: str = "local://file-import",
 ) -> list[str]:
+    """Ürün sözlüklerini ortak biçime getirir, ürün ve yorum verilerini saklar."""
     # Katman: ortak içe aktarma. Ürün sözlüğü listesi ve kaynak varsayılanlarını alır.
     # Dönüş: eklenen record_id listesi; normalize ürün alanlarına ek olarak geçerli yorumları bağlar.
     # Kaynak alan adlarını ortak ürün alanlarına normalize edip ürün ve yorumları ekler.
@@ -585,6 +609,7 @@ def import_products_from_json(
     file_path: str | Path,
     default_source_name: str = "JSON Dosyası",
 ) -> list[str]:
+    """Desteklenen ürün listesi JSON biçimlerini ortak içe aktarıcıya iletir."""
     # Katman: JSON dosya içe aktarma. DB, koşu ve dosya yolunu alır; ortak importer'ın ID listesini döndürür.
     # JSON listesi veya yaygın ürün listesi anahtarlarını kabul eder.
     path = Path(file_path)
@@ -614,6 +639,7 @@ def import_products_from_csv(
     default_source_name: str = "CSV Dosyası",
     delimiter: str = ",",
 ) -> list[str]:
+    """CSV satırlarını sözlük olarak okuyup ortak içe aktarıcıya iletir."""
     # Katman: CSV dosya içe aktarma. DB, koşu, path ve ayırıcıyı alır; ortak importer'ın ID listesini döndürür.
     # BOM içerebilen CSV başlıklarını DictReader ile alan sözlüğüne dönüştürür.
     path = Path(file_path)
@@ -637,6 +663,7 @@ def import_reviews_from_json(
     file_path: str | Path,
     default_source_name: str = "Yorum JSON",
 ) -> list[str]:
+    """Yorum JSON'unu yükler ve geçerli yorumları seçili ürün kaydına bağlar."""
     # Katman: yorum dosyası içe aktarma. Varsayılan ürün/kaynak ile JSON yorumlarını alır.
     # Dönüş: eklenen review_id listesi; yorum URL'si, puanı ve tarih metaverisini kayıtla ilişkilendirir.
     # JSON yorum listesini seçili varsayılan ürün ve kanonik kimliklerle eşler.

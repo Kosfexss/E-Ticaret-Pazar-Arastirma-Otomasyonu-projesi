@@ -1,3 +1,9 @@
+"""Araştırma koşularını, ürün kanıtlarını, analist kararlarını ve iş akışı izlerini saklar.
+
+Şema kurulumu ve geriye uyumlu, yalnızca ekleme yapan geçişler bu modüldedir;
+uygulamanın diğer katmanları böylece ortak bir veritabanı sözleşmesi kullanır.
+"""
+
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -171,6 +177,7 @@ _MIGRATIONS = {
 # Katman: ortak veri-zamanı yardımcısı. Girdi almaz; saklama için UTC ISO-8601 metni üretir.
 # Dönüş: geçerli UTC zaman damgası; ürün, yorum, koşu ve denetim kayıtlarında kullanılır.
 def now_iso() -> str:
+    """Geçerli UTC zamanını ISO-8601 metni olarak döndürür."""
     # Zaman damgaları farklı makinelerde karşılaştırılabilmesi için UTC tutulur.
     return datetime.now(timezone.utc).isoformat()
 
@@ -178,6 +185,7 @@ def now_iso() -> str:
 # Katman: SQLite şema uyumluluğu. Bağlantıyı ve _MIGRATIONS tanımlarını alır, eski tabloları tamamlar.
 # Dönüş: None; yalnızca eksik sütunları ekler, var olan kayıtları ve sütunları korur.
 def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """Mevcut veritabanında bulunmayan geçiş sütunlarını ekler."""
     # Şema başlangıçta idempotent biçimde genişletilir; mevcut tablo verisi silinmez.
     for table, columns in _MIGRATIONS.items():
         existing = {
@@ -191,6 +199,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
 # Katman: kalıcı veri deposu başlangıcı. Dosya yolunu alır; dizin, tablo, migrasyon ve indeksleri hazırlar.
 # Dönüş: foreign key ve satır sözlüğü erişimi etkin bir SQLite bağlantısı; SQL hataları çağırana iletilir.
 def init_db(db_path: str | Path = DB_PATH) -> sqlite3.Connection:
+    """Var olan verileri koruyarak SQLite veritabanını açar ve hazırlar."""
     # Veritabanını açar, tabloları/migrasyonları/indeksleri hazırlar ve bağlantıyı döndürür.
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +259,7 @@ def create_research_run(
     analysis_criteria: str | None = None,
     campaign_context: str | None = None,
 ) -> str:
+    """Seçili kaynaklar ve analiz kapsamıyla yeni bir araştırma koşusu oluşturur."""
     # Seçilen kapsamı JSON olarak saklayıp yeni koşu için benzersiz kimlik üretir.
     if not query.strip():
         raise ValueError("Araştırma sorgusu boş olamaz.")
@@ -300,6 +310,7 @@ def insert_raw_product(
     review_count: int | None = None,
     fetched_at: str | None = None,
 ) -> str:
+    """Kaynağına bağlı bir ürün gözlemini saklar ve kayıt kimliğini döndürür."""
     # Ham kaydı eklemeden önce başlık ve aynı gün/kaynak tekrarlarını kalite işareti yapar.
     record_id = str(uuid.uuid4())
     flags = list(quality_flags or [])
@@ -379,6 +390,7 @@ def insert_product_review(
     review_date: str | None = None,
     aspects: list[dict] | None = None,
 ) -> str:
+    """Ürün gözlemine bağlı bir yorumu saklar ve yorum kimliğini döndürür."""
     # Yorumu ilgili ham ürün kaydına ve sağlanan kanıt metaverisine bağlar.
     review_id = str(uuid.uuid4())
     # Kaynak adı/URL ve fetched_at yorumu sonradan kayda kadar izlemeyi sağlar.
@@ -415,6 +427,7 @@ def record_analyst_action(
     action: str,
     analyst_notes: str | None = None,
 ) -> None:
+    """Analist kararını denetim geçmişine ekler."""
     # Analist kararını son durumdan ayrı bir denetim izi olarak saklar.
     # INSERT-only geçmiş, daha sonra yeni karar verilse de önceki insan eylemini korur.
     conn.execute(
@@ -440,6 +453,7 @@ def record_analyst_action(
 def record_workflow_event(
     conn: sqlite3.Connection, run_id: str, step: str, details: dict
 ) -> None:
+    """İş akışı adımını açıklayan zaman damgalı bir olay ekler."""
     # Dört aşamalı araştırma akışının olayını ayrıntılarıyla geçmişe ekler.
     # Aşama ayrıntısı JSON olarak tutulur; olay sırası created_at ile takip edilir.
     conn.execute(
@@ -466,6 +480,7 @@ def register_source(
     connector_key: str,
     config: dict,
 ) -> str:
+    """Kaynak bağlayıcı yapılandırmasını saklar ve kaynak kimliğini döndürür."""
     # Kaynağı ekler/günceller; yapılan değişikliği kaynak geçmişine de kaydeder.
     if not source_name.strip() or not connector_key.strip():
         raise ValueError("Kaynak adı ve bağlayıcı anahtarı boş olamaz.")
@@ -527,6 +542,7 @@ def register_source(
 def set_source_enabled(
     conn: sqlite3.Connection, source_name: str, enabled: bool
 ) -> None:
+    """Kayıtlı kaynağı geçmişini silmeden etkinleştirir veya devre dışı bırakır."""
     # Kaynağın etkinlik durumunu değiştirirken denetim geçmişini korur.
     # UPDATE sonucu kontrol edilerek bulunmayan kaynak için sessiz başarı önlenir.
     cursor = conn.execute(
@@ -577,6 +593,7 @@ def record_agent_trace(
     error_message: str | None = None,
     started_at: str | None = None,
 ) -> str:
+    """Durum ve kanıt referanslarıyla birlikte ajan çalıştırma izini saklar."""
     # Ajan girdisini, çıktısını, kaynak referanslarını ve sonucunu JSON iz kaydı yapar.
     trace_id = trace_id or str(uuid.uuid4())
     # Çıktı başarısız çalışmada None kalabilir; durum ve hata alanları o sonucu açıkça açıklar.
@@ -611,6 +628,7 @@ def record_agent_trace(
 def set_report_share_status(
     conn: sqlite3.Connection, run_id: str, share_status: str, notes: str | None = None
 ) -> None:
+    """Mevcut onay kurallarını uyguladıktan sonra koşunun paylaşım durumunu günceller."""
     # Paylaşım onayı verilmeden önce bekleyen rapor ve ürün incelemelerini engeller.
     if share_status not in {"private", "approved_for_sharing"}:
         raise ValueError("Paylaşım durumu private veya approved_for_sharing olmalıdır.")
