@@ -1,9 +1,12 @@
 """Ağ veya dış API kullanmadan temel veri kurallarını doğrulayan hızlı testler."""
 
 import importlib
+import os
 import unittest
+from unittest.mock import patch
 
 from connectors import _parse_average_rating, _parse_price
+import llm_client
 from workflow import _deduplicate_product_candidates
 
 
@@ -82,6 +85,53 @@ class SmokeTests(unittest.TestCase):
             {offer["source_name"] for offer in products[0]["price_options"]},
             {"Store A", "Store B"},
         )
+
+    def test_missing_gemini_key_has_actionable_notice(self):
+        # Yapılandırma uyarısı yalnızca değişken adını söyler; anahtar değeri asla gösterilmez.
+        with patch.dict(
+            os.environ,
+            {
+                "LLM_PROVIDER": "gemini",
+                "GEMINI_API_KEY": "",
+                "GOOGLE_API_KEY": "",
+                "OPENAI_API_KEY": "",
+            },
+        ):
+            notice = llm_client.get_llm_configuration_notice()
+
+        self.assertIn("GEMINI_API_KEY", notice)
+        self.assertIn(".env", notice)
+
+    def test_rejected_gemini_key_has_user_facing_notice(self):
+        # Sahte HTTP 403, geçersiz anahtar geri bildirimini ağ erişimi olmadan doğrular.
+        llm_client.reset_llm_diagnostics()
+        error = llm_client.HTTPError(
+            "https://example.test",
+            403,
+            "Forbidden",
+            {},
+            None,
+        )
+        try:
+            with patch.dict(
+                os.environ,
+                {
+                    "LLM_PROVIDER": "gemini",
+                    "GEMINI_API_KEY": "test-placeholder",
+                    "GOOGLE_API_KEY": "",
+                    "OPENAI_API_KEY": "",
+                },
+            ), patch("llm_client.urlopen", side_effect=error):
+                with self.assertLogs("llm_client", level="WARNING"):
+                    self.assertIsNone(
+                        llm_client._post_json("https://example.test", {}, {})
+                    )
+                notice = llm_client.get_llm_runtime_notice()
+        finally:
+            llm_client.reset_llm_diagnostics()
+
+        self.assertIn("GEMINI_API_KEY", notice)
+        self.assertIn("anahtar", notice)
 
 
 if __name__ == "__main__":
