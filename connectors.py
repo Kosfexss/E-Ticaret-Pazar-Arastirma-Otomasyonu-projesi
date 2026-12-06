@@ -449,6 +449,7 @@ def _parse_price(value: Any) -> float | None:
     cleaned = re.sub(r"[^0-9.,+-]", "", raw_value)
     # İki ayraç varsa en sağdaki ayraç ondalık işaret kabul edilir.
     if "," in cleaned and "." in cleaned:
+        # İki ayraç birlikteyse son görülen ayraç ondalık kabul edilir; diğeri binliktir.
         decimal_separator = "," if cleaned.rfind(",") > cleaned.rfind(".") else "."
         grouping_separator = "." if decimal_separator == "," else ","
         trailing_digits = len(cleaned.rsplit(decimal_separator, 1)[1])
@@ -459,6 +460,7 @@ def _parse_price(value: Any) -> float | None:
         else:
             cleaned = cleaned.replace(",", "").replace(".", "")
     elif "," in cleaned or "." in cleaned:
+        # Tek ayraçta son grup üç basamaklıysa binlik, aksi durumda ondalık ayracı sayılır.
         separator = "," if "," in cleaned else "."
         groups = cleaned.split(separator)
         if len(groups) > 2 or len(groups[-1]) == 3:
@@ -488,6 +490,7 @@ def _parse_rating(value: Any) -> int | None:
         rating = float(match.group())
         if not math.isfinite(rating) or rating < 0:
             return None
+        # 5 üstündeki makul puanlar yüzde/100 ölçeği kabul edilip 5'lik ölçeğe çevrilir.
         if rating > 5 and rating <= 100:
             rating /= 20
         if rating <= 0 or rating > 5:

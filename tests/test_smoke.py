@@ -1,4 +1,4 @@
-"""Fast, offline smoke tests for core parsing, ranking, and imports."""
+"""Ağ veya dış API kullanmadan temel veri kurallarını doğrulayan hızlı testler."""
 
 import importlib
 import unittest
@@ -8,7 +8,10 @@ from workflow import _deduplicate_product_candidates
 
 
 class SmokeTests(unittest.TestCase):
+    """Toplama, sıralama ve modül başlangıcı için küçük regresyon kontrolleri."""
+
     def test_core_modules_import(self):
+        # İçe aktarımlar modül sözleşmelerini doğrular; bu test hiçbir araştırma başlatmaz.
         modules = (
             "agents",
             "connectors",
@@ -24,6 +27,7 @@ class SmokeTests(unittest.TestCase):
                 self.assertIsNotNone(importlib.import_module(module_name))
 
     def test_localized_prices_and_ratings_parse(self):
+        # Türkçe binlik/ondalık biçimleri ile yüzde puanlar ortak sayısal ölçeğe indirgenir.
         self.assertEqual(_parse_price("12.450,00 TL"), 12450.0)
         self.assertEqual(_parse_price("₺12.450"), 12450.0)
         self.assertEqual(_parse_price("12450 TL"), 12450.0)
@@ -32,6 +36,7 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(_parse_average_rating("80%"), 4.0)
 
     def test_duplicate_products_keep_best_record_and_offers(self):
+        # Yazım farkı olan aynı SKU tekilleşmeli; güvenilir ana kayıt ve alternatif teklif kalmalıdır.
         candidates = [
             {
                 "record_id": "lower-confidence",

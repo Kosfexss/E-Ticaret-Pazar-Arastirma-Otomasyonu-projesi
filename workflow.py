@@ -72,6 +72,7 @@ def _product_similarity(left: dict[str, Any], right: dict[str, Any]) -> float | 
     """Return a conservative title/model similarity, or None for a likely distinct SKU."""
     left_canonical = left.get("canonical_id")
     right_canonical = right.get("canonical_id")
+    # Ortak kanonik kimlik güçlü eşleşmedir; aksi durumda SKU farklarını yanlış birleştirmemek için temkinli davran.
     if left_canonical and left_canonical == right_canonical:
         return 1.0
 
@@ -95,6 +96,7 @@ def _product_similarity(left: dict[str, Any], right: dict[str, Any]) -> float | 
     right_tokens = set(re.findall(r"[a-z0-9]+", right_title))
     left_capacity = set(re.findall(r"\b\d+\s?(?:gb|tb)\b", left_title))
     right_capacity = set(re.findall(r"\b\d+\s?(?:gb|tb)\b", right_title))
+    # Depolama kapasitesi veya Pro/Ultra gibi varyant farkları ayrı ürün kabul edilir.
     if left_capacity and right_capacity and left_capacity != right_capacity:
         return None
     left_variants = left_tokens & _PRODUCT_VARIANTS
@@ -113,6 +115,7 @@ def _product_similarity(left: dict[str, Any], right: dict[str, Any]) -> float | 
     ):
         return None
 
+    # Marka/model/kapasite kontrollerinden sonra genel sözcükleri çıkarıp başlık yakınlığını ölçer.
     left_tokens -= _PRODUCT_TITLE_STOP_WORDS
     right_tokens -= _PRODUCT_TITLE_STOP_WORDS
     if len(left_tokens) < 2 or len(right_tokens) < 2:
@@ -135,6 +138,7 @@ def _record_confidence_score(record: dict[str, Any]) -> float:
         confidence = 0.5
     if not math.isfinite(confidence):
         confidence = 0.5
+    # Eski kayıtlardaki 0–100 değerleri yüzde, 0–1 değerleri oran olarak kabul edilir.
     if confidence > 1:
         confidence /= 100
     score = min(1.0, max(0.0, confidence)) * 100
@@ -145,6 +149,7 @@ def _record_confidence_score(record: dict[str, Any]) -> float:
         except json.JSONDecodeError:
             flags = []
     if isinstance(flags, list):
+        # Her kalite uyarısı güveni düşürür; toplam ceza aşırı etkilenmeyi önlemek için sınırlıdır.
         score -= min(40, len(flags) * 8)
     status = str(record.get("review_status") or "").casefold()
     if status == "needs_review":
@@ -160,6 +165,7 @@ def _deduplicate_product_candidates(
     candidates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Collapse near-identical offers while retaining source and price alternatives."""
+    # Önce güvenilir gözlemleri sırala; benzerlik grupları bu kayıtları temsilci olarak kullanır.
     ordered = sorted(
         candidates,
         key=lambda item: (
@@ -187,6 +193,7 @@ def _deduplicate_product_candidates(
 
     products = []
     for group in groups:
+        # Temsilci kayıt kalite/güven bakımından en iyisidir; diğer kaynak teklifleri ayrıca korunur.
         primary = max(
             group,
             key=lambda item: (
@@ -214,6 +221,7 @@ def _deduplicate_product_candidates(
                 else None
             )
         )
+        # En düşük fiyat yalnızca aynı para birimindeki teklifler arasında anlamlıdır.
         comparable_prices = [
             item
             for item in price_options
@@ -786,6 +794,7 @@ def rank_run_records(
 ) -> dict[str, Any]:
     """Return de-duplicated price, rating, and weighted-value top tens for a run."""
     normalized_priority = priority_mode.strip().casefold()
+    # Üç öncelik modu aynı 0–100 bileşenleri farklı ağırlıklarla birleştirir.
     score_weights = {
         "dengeli": {"price": 1 / 3, "rating": 1 / 3, "confidence": 1 / 3},
         "fiyat_odakli": {"price": 0.6, "rating": 0.2, "confidence": 0.2},
@@ -998,6 +1007,7 @@ def rank_run_records(
         list(candidate_records.values())
     )
     price_ranges: dict[str, tuple[float, float]] = {}
+    # Eksik puan/fiyat bileşeni ortalamadan çıkarılır; kalan ağırlıklar yeniden normalize edilir.
     for product in product_candidates:
         if product["lowest_price"] is None:
             continue

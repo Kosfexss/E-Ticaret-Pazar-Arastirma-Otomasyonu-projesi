@@ -236,11 +236,13 @@ def _flatten_search_text(value: Any) -> list[str]:
     return text_parts
 
 
+# HTMLParser etiket hiyerarşisini yönetir; bu alt sınıf yalnızca ürün için yararlı alanları toplar.
 class _ProductPageParser(HTMLParser):
     """Sayfa metnini, meta etiketlerini ve JSON-LD betik içeriklerini (sınırlandırılmış şekilde) toplayın."""
 
     def __init__(self) -> None:
         """Sayfa metni ve yapılandırılmış metaveri için sınırlı tamponları hazırlar."""
+        # Üst HTML ayrıştırıcısı karakter referanslarını çözsün; alt sınıf yalnızca alanları toplar.
         super().__init__(convert_charrefs=True)
         self.meta_values: list[tuple[str, str]] = []
         self.json_ld_scripts: list[str] = []
@@ -332,6 +334,7 @@ def _is_public_http_url(url: str) -> bool:
     return _is_public_hostname(parsed_url.hostname, port)
 
 
+# HTTPRedirectHandler davranışını genişletir; hedef doğrulanmadan yönlendirme isteği üretmez.
 class _PublicRedirectHandler(HTTPRedirectHandler):
     """Follow only redirects that remain on publicly routable HTTP(S) hosts."""
 
@@ -340,6 +343,7 @@ class _PublicRedirectHandler(HTTPRedirectHandler):
         target_url = urljoin(req.full_url, newurl)
         if not _is_public_http_url(target_url):
             return None
+        # Hedef doğrulandıktan sonra standart handler'ın redirect isteği oluşturmasını sağlar.
         return super().redirect_request(req, fp, code, msg, headers, target_url)
 
 
@@ -655,6 +659,7 @@ def collect_live_market_data(
         source_result_urls: set[str] = set()
         attempted_queries: list[str] = []
         for query_variant in query_variants:
+            # Seçilen alan adına göre sorguyu daraltır; kaynak adı alan adı değilse tam ifade olarak eklenir.
             if "." in selected_source and " " not in selected_source:
                 source_query = f"{query_variant} site:{selected_source}"
             elif selected_source:
@@ -663,6 +668,7 @@ def collect_live_market_data(
                 source_query = query_variant
             attempted_queries.append(source_query)
             search_results = None
+            # İstemci hata verdiğinde en fazla üç deneme yapılır; kısa artan bekleme ardışık yükü sınırlar.
             for attempt in range(3):
                 try:
                     search_results = DDGS(timeout=10).text(
@@ -1376,6 +1382,7 @@ def compare_query_history(
     if run is None:
         raise ValueError(f"Araştırma koşusu bulunamadı: {run_id}")
 
+    # Yalnızca aynı normalize sorgu/kategori kapsamındaki en son tamamlanmış koşu kıyas tabanıdır.
     previous_run = conn.execute(
         """
         SELECT run_id, created_at
@@ -1398,6 +1405,7 @@ def compare_query_history(
         return None
 
     def load_observations(observation_run_id: str) -> list[dict[str, Any]]:
+        # Ret/dupe, eski yedek veriler ve bozuk fiyatlar geçmiş metriği kirletmemelidir.
         rows = conn.execute(
             """
             SELECT record_id, canonical_id, raw_title, source_name, price,
@@ -1446,6 +1454,7 @@ def compare_query_history(
 
     current = load_observations(run_id)
     previous = load_observations(previous_run["run_id"])
+    # Ürün anahtarı yanında para birimi de anahtara katılır; farklı para birimleri asla karşılaştırılmaz.
     current_prices: dict[tuple[str, str], list[float]] = {}
     previous_prices: dict[tuple[str, str], list[float]] = {}
     for observation in current:
@@ -1491,6 +1500,7 @@ def compare_query_history(
         if change["currency"] == comparison_currency
         and change["change_percent"] is not None
     ]
+    # Tek bir özet para birimi seçmek, TRY ve diğer para birimlerinin ortalamasını karıştırmayı önler.
     current_average_price = (
         sum(item["current_average"] for item in comparable_changes)
         / len(comparable_changes)
@@ -1990,6 +2000,7 @@ def run_review_demand_rag_agent(conn: sqlite3.Connection, run_id: str) -> str:
 
 # Katman: nesne tabanlı ajan cepheleri. Her sınıf DB bağlantısını saklayıp fonksiyon tabanlı ajanlara yönlendirir.
 # Mevcut workflow çağrılarıyla uyumludur; ayrı bir veri işleme veya karar mantığı eklemez.
+# Üç sınıf ortak soyut tabandan türemez; aynı run(run_id) çağrı biçimiyle farklı uzman işlevleri sunar.
 class ProductCategoryAgent:
     """Ürün temizleme, eşleştirme ve kategori analizi için uyumluluk cephesi."""
     # Ajan örneği aynı bağlantıyı sonraki run()/clean_and_match() çağrılarında kullanır.

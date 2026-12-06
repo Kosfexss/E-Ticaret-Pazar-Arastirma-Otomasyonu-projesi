@@ -227,6 +227,7 @@ def _filter_rankings(
     rating_table=False,
 ):
     """Apply display-only price, rating, and seller filters to ranking rows."""
+    # Filtreler saklanan sıralamayı veya veritabanını değiştirmez; yalnızca ekrandaki adayları daraltır.
     filtered = []
     for item in items:
         price = item.get("lowest_price")
@@ -264,6 +265,7 @@ def _export_row(item, ranking_type):
     rating = item.get("rating_score")
     if rating is None:
         rating = item.get("quality_score")
+    # Dışa aktarıma iç uygulama alanları değil, paylaşılabilir ürün/teklif bilgileri alınır.
     alternatives = item.get("alternative_sources") or []
     if not isinstance(alternatives, list):
         alternatives = []
@@ -304,6 +306,7 @@ def _build_export_content(
     reports,
 ):
     """Build portable JSON, CSV, or Markdown for the current research view."""
+    # Önce tek ortak payload hazırlanır; üç biçim de aynı özet, filtre ve sıralama kapsamını taşır.
     historical = rankings.get("historical_comparison")
     sources = run.get("selected_sources") or []
     if isinstance(sources, str):
@@ -359,6 +362,7 @@ def _build_export_content(
         *payload["sonuçlar"]["değer"],
     ]
     if export_format == "csv":
+        # Sonuç yoksa bile CSV başlıkları sabit kalır; rapor özeti/filtreler boş dışa aktarımda kaybolmaz.
         output = io.StringIO(newline="")
         summary_fields = {
             "araştırma": payload["özet"]["araştırma"],
@@ -417,6 +421,7 @@ def _build_export_content(
         ("puan", "Puan sıralaması"),
         ("değer", "Değer skoru sıralaması"),
     ):
+        # Markdown her sıralama grubunu ayrı tutar; filtre sonrası boş gruplar da açıkça belirtilir.
         lines.extend(["", f"## {title}", ""])
         table_rows = payload["sonuçlar"][section]
         if not table_rows:

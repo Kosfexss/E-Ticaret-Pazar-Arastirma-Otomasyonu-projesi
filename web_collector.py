@@ -77,6 +77,7 @@ def _candidate_rejection(
     query: str, title: str, price: Any
 ) -> str | None:
     """Return a rejection reason for obvious non-product or unusable results."""
+    # Başlık tabanlı eleme fiyat ayrıştırmadan önce yapılır; kılıf/ikinci el sonucu gerçek ürün gibi sıralanmaz.
     normalized_title = _match_text(title)
     title_tokens = set(re.findall(r"[a-z0-9]+", normalized_title))
     if normalized_title.strip() in _PLACEHOLDER_TITLES or not title_tokens:
@@ -106,6 +107,7 @@ def _candidate_rejection(
         if token not in _QUERY_STOP_WORDS and len(token) > 1
     }
     if query_tokens:
+        # Eşleşme oranı sorgudaki anlamlı tokenlara göre ölçülür; genel arama terimleri paydada tutulmaz.
         overlap = len(query_tokens & title_tokens) / len(query_tokens)
         if overlap < 0.6:
             return f"sorgu başlık uyumu düşük ({overlap:.0%})"
@@ -142,6 +144,7 @@ def collect_live_market_data(
                 reason,
             )
             return ""
+        # Veritabanına yazmadan önce callback'in mevcut alan sözleşmesine uygun ortak tipleri sağlar.
         kwargs["price"] = _parse_price(kwargs.get("price"))
         kwargs["rating_avg"] = _parse_average_rating(kwargs.get("rating_avg"))
         _domain, display_name = resolve_site_name(str(kwargs.get("source_name") or ""))

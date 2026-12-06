@@ -1,0 +1,1 @@
+"""unittest discover komutunun test klasörünü paket olarak taramasını sağlar."""

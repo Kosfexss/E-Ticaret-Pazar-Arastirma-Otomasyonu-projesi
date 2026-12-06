@@ -46,12 +46,14 @@ def _provider_config() -> tuple[str, str, str] | None:
         or os.getenv("GOOGLE_API_KEY", "").strip()
     )
 
+    # Sağlayıcı açıkça seçilmediyse mevcut anahtara göre otomatik seçim yapılır.
     if not provider:
         if gemini_key:
             provider = "gemini"
         elif openai_key:
             provider = "openai"
 
+    # Eski/alternatif Gemini adlarını ortak iç sağlayıcı adına eşler.
     if provider in {"google", "google-gemini"}:
         provider = "gemini"
 
@@ -61,6 +63,7 @@ def _provider_config() -> tuple[str, str, str] | None:
     if provider == "openai" and openai_key:
         model = os.getenv("LLM_MODEL", "").strip() or "gpt-4o-mini"
         return provider, openai_key, model
+    # Anahtar yoksa çağrı katmanı yerel fallback üretir; burada gizli değer uydurulmaz.
     return None
 
 

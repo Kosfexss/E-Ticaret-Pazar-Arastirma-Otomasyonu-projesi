@@ -12,6 +12,7 @@ from database import (
 
 
 def list_records_for_run(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    # Sorgu parametresi bağlama yoluyla verilir; kullanıcı girdisi SQL metnine eklenmez.
     rows = conn.execute(
         """
         SELECT record_id, product_id, canonical_id, source_name, source_url,
@@ -29,6 +30,7 @@ def list_records_for_run(conn: sqlite3.Connection, run_id: str) -> list[dict]:
 
 
 if __name__ == "__main__":
+    # Dosya doğrudan çalıştırıldığında yalnızca şema/migration hazırlığı doğrulanır.
     conn = init_db(Path(DB_PATH))
     print("Veritabanı şeması ve geriye dönük migration'lar hazır.")
     conn.close()

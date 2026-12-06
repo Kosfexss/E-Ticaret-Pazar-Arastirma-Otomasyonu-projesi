@@ -104,6 +104,7 @@ def _historical_comparison_text(
     """Render an optional stored-run comparison without implying current-source proof."""
     if comparison is None:
         return ""
+    # Bu özet yalnızca veritabanındaki önceki koşudan gelir; canlı kaynak alıntısı gibi sunulmaz.
     percent_change = comparison.get("average_price_change_percent")
     currency = comparison.get("currency") or "ortak para birimi"
     if percent_change is None:
@@ -233,6 +234,7 @@ def build_report_draft(
         evidence_payload=(
             evidence_refs
             + (
+                # Tarihsel metrik kanıt kayıtlarından ayrı türlenir; kaynak URL'si gibi gösterilmez.
                 [
                     {
                         "evidence_type": "database_historical_comparison",

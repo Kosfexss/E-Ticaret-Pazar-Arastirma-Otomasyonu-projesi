@@ -1,8 +1,12 @@
+# Yerel anahtarlar kopya .env dosyasında kalır; örnek şablon repoda tutulur.
 .env
+# Sanal ortamlar makineye ve Python kurulumuna özeldir.
 .venv/
 venv/
+# Python tarafından üretilen derlenmiş modüller ve çalışma önbellekleri.
 __pycache__/
 *.py[cod]
+# Test ve statik analiz araçlarının yeniden üretilebilir çıktı/önbellekleri.
 .pytest_cache/
 .coverage
 htmlcov/
@@ -10,4 +14,5 @@ htmlcov/
 .ruff_cache/
 .tox/
 .nox/
+# CI ya da yerel doğrulama çalıştırmalarının geçici sonuçları.
 test-results/
