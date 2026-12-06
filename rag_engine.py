@@ -98,6 +98,40 @@ def retrieve_relevant_evidence(
     return {"records": records, "reviews": reviews}
 
 
+def _historical_comparison_text(
+    comparison: dict[str, Any] | None,
+) -> str:
+    """Render an optional stored-run comparison without implying current-source proof."""
+    if comparison is None:
+        return ""
+    percent_change = comparison.get("average_price_change_percent")
+    currency = comparison.get("currency") or "ortak para birimi"
+    if percent_change is None:
+        price_text = "ortak ürün/para biriminde karşılaştırılabilir fiyat yok"
+    else:
+        price_text = (
+            f"{comparison.get('comparable_product_count', 0)} ortak ürün için "
+            f"ortalama fiyat değişimi %{percent_change:+.2f}"
+        )
+    lowest_difference = comparison.get("lowest_price_difference")
+    if lowest_difference is not None:
+        price_text += f"; en düşük fiyat farkı {lowest_difference:+.2f} {currency}"
+    source_changes = []
+    added_sources = comparison.get("added_sources") or []
+    removed_sources = comparison.get("removed_sources") or []
+    if added_sources:
+        source_changes.append("yeni kaynaklar: " + ", ".join(added_sources))
+    if removed_sources:
+        source_changes.append("artık görünmeyen kaynaklar: " + ", ".join(removed_sources))
+    if not source_changes:
+        source_changes.append("kaynak kümesinde belirgin değişiklik yok")
+    return (
+        f"Geçmiş koşu karşılaştırması (koşu {comparison.get('previous_run_id')}): "
+        f"{price_text} ({currency}); {'; '.join(source_changes)}. "
+        "Bu değerler veritabanındaki önceki tamamlanmış koşudan hesaplanmıştır."
+    )
+
+
 # Katman: RAG rapor taslağı üretimi. Sorgu ve opsiyonel kapsam/analist bağlamını alır.
 # Dönüş: taslak metni, birleşik kanıt referansları ve ham kanıt listelerini içeren sözlük.
 # Model çıktısı kaynak kanıtı yerine geçmez; yoksa yerel fallback ile URL/tarih atıfları kullanılır.
@@ -110,6 +144,7 @@ def build_report_draft(
     date_end: str | None = None,
     analysis_criteria: str | None = None,
     campaign_context: str | None = None,
+    historical_comparison: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Rapor taslağı oluşturur ve hazırlarken kullanılan kanıt kayıtlarını korur."""
     # Ürün ve yorum kayıtlarını taslak için ortak, tarihli kanıt listesine dönüştürür.
@@ -122,6 +157,7 @@ def build_report_draft(
     )
     records = evidence["records"]
     reviews = evidence["reviews"]
+    history_text = _historical_comparison_text(historical_comparison)
     # Ürün ve yorum referansları aynı raporda URL/tarih bilgileriyle saklanır.
     evidence_refs = [
         {
@@ -154,9 +190,13 @@ def build_report_draft(
     # Kanıt yokken model çağrısı yapmadan açık bir taslak ve boş referans listesi döndürür.
     if not evidence_refs:
         return {
-            "draft": "Seçilen ürün, kategori ve tarih aralığı için veritabanında kanıt bulunamadı.",
+            "draft": (
+                "Seçilen ürün, kategori ve tarih aralığı için veritabanında kanıt bulunamadı."
+                + (f"\n\n{history_text}" if history_text else "")
+            ),
             "evidence_refs": [],
             "evidence": evidence,
+            "historical_comparison": historical_comparison,
         }
 
     fallback = (
@@ -182,8 +222,27 @@ def build_report_draft(
                 if campaign_context
                 else ""
             )
+            + (
+                " Önceki tamamlanmış koşuyla veritabanından hesaplanan karşılaştırmayı "
+                "ayrı bir tarihsel metrik olarak aktar; güncel kaynak kanıtı gibi sunma: "
+                f"{history_text}"
+                if history_text
+                else ""
+            )
         ),
-        evidence_payload=evidence_refs,
+        evidence_payload=(
+            evidence_refs
+            + (
+                [
+                    {
+                        "evidence_type": "database_historical_comparison",
+                        **historical_comparison,
+                    }
+                ]
+                if historical_comparison
+                else []
+            )
+        ),
         fallback_summary=fallback,
     )
     if analysis_criteria:
@@ -193,6 +252,8 @@ def build_report_draft(
             "\nAnalist kampanya bağlamı (kaynak kanıtı değildir): "
             + campaign_context
         )
+    if history_text:
+        summary += f"\n\n{history_text}"
     # Rapor sonuna her kanıt için kaynak ve tarih satırı ekler; tekrarları tekilleştirir.
     # Alıntı yorum metni yalnızca gösterim için 300 karakterle kesilir.
     citation_lines = []
@@ -209,7 +270,12 @@ def build_report_draft(
         f"{summary}\n\nKanıt kaynakları ve tarihleri:\n"
         + "\n".join(dict.fromkeys(citation_lines))
     )
-    return {"draft": draft, "evidence_refs": evidence_refs, "evidence": evidence}
+    return {
+        "draft": draft,
+        "evidence_refs": evidence_refs,
+        "evidence": evidence,
+        "historical_comparison": historical_comparison,
+    }
 
 
 # Katman: RAG raporu kalıcılaştırma. Koşu/sorgu ve kapsam parametrelerini alır.
@@ -224,6 +290,7 @@ def save_report_draft(
     date_end: str | None = None,
     analysis_criteria: str | None = None,
     campaign_context: str | None = None,
+    historical_comparison: dict[str, Any] | None = None,
 ) -> str:
     """Kaynaklı taslağı mevcut kanıt yeterliliği durumuyla birlikte saklar."""
     # Taslağın bağımsız URL sayısını ölçüp kanıt yeterliliğini insan incelemesine kaydeder.
@@ -237,6 +304,7 @@ def save_report_draft(
         date_end=date_end,
         analysis_criteria=analysis_criteria,
         campaign_context=campaign_context,
+        historical_comparison=historical_comparison,
     )
     # Aynı URL'yi tekrarlayan kayıtlar bağımsız kaynak sayılmaz; yeterlilik URL sayısıyla ölçülür.
     distinct_sources = {

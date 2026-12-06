@@ -427,18 +427,22 @@ def _pick_first(row: dict[str, Any], keys: list[str], default: Any = None) -> An
 
 
 def _parse_price(value: Any) -> float | None:
-    """Yerel sayı gösterimlerini pozitif ve sonlu fiyat değerine dönüştürür."""
+    """Yerel TL sayı biçimlerini pozitif, sonlu bir float değerine dönüştürür."""
     # Katman: veri dönüşümü. Metin/sayısal fiyatı alır; pozitif ve sonlu float veya None döndürür.
     # Yerel binlik/ondalık ayraçları ayrıştırılamazsa güvenli biçimde fiyatı boş bırakır.
     # Para birimi işaretlerini ayıklar ve yerel ondalık/binlik ayraçlarını sayıya çevirir.
     if value is None or str(value).strip() == "":
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        try:
+            price = float(value)
+        except OverflowError:
+            return None
+        return price if math.isfinite(price) and 0 < price <= 10_000_000 else None
     raw_value = str(value).strip()
     try:
         numeric_value = float(raw_value)
-        if math.isfinite(numeric_value) and numeric_value > 0:
+        if math.isfinite(numeric_value) and 0 < numeric_value <= 10_000_000:
             return numeric_value
     except ValueError:
         pass
@@ -463,33 +467,54 @@ def _parse_price(value: Any) -> float | None:
             cleaned = "".join(groups[:-1]) + "." + groups[-1]
     try:
         price = float(cleaned)
-        return price if math.isfinite(price) and price > 0 else None
+        return (
+            price
+            if math.isfinite(price) and 0 < price <= 10_000_000
+            else None
+        )
     except ValueError:
         return None
 
 
 def _parse_rating(value: Any) -> int | None:
-    """Yorum puanını 1–5 aralığında tam sayıya dönüştürür."""
-    # Veri tablosu yorumu INTEGER sakladığından yalnızca geçerli 1–5 puanları korur.
+    """Yorum puanını 1–5 aralığında tam sayıya normalize eder."""
     if value is None or str(value).strip() == "":
         return None
     try:
-        rating = int(float(str(value).strip().replace(",", ".")))
-        return rating if 1 <= rating <= 5 else None
+        raw_rating = str(value).strip().replace(",", ".")
+        match = re.search(r"[-+]?\d+(?:\.\d+)?", raw_rating)
+        if not match:
+            return None
+        rating = float(match.group())
+        if not math.isfinite(rating) or rating < 0:
+            return None
+        if rating > 5 and rating <= 100:
+            rating /= 20
+        if rating <= 0 or rating > 5:
+            return None
+        return min(5, int(math.floor(rating + 0.5)))
     except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _parse_average_rating(value: Any) -> float | None:
-    """Ürün ortalama puanını 0–5 aralığında sayısal değere dönüştürür."""
+    """0–5, 0–100 veya yüzde gösterimindeki ortalama puanı 0–5'e dönüştürür."""
     # Katman: ürün puanı dönüşümü. Kaynak puanını 0–5 aralığında float'a çevirir veya None döndürür.
     # Ürün ortalama puanını 0–5 aralığında sayısal değere çevirir.
     if value is None or str(value).strip() == "":
         return None
     try:
-        rating = float(str(value).strip().replace(",", "."))
+        raw_rating = str(value).strip().replace(",", ".")
+        match = re.search(r"[-+]?\d+(?:\.\d+)?", raw_rating)
+        if not match:
+            return None
+        rating = float(match.group())
+        if not math.isfinite(rating) or rating < 0:
+            return None
+        if rating > 5 and rating <= 100:
+            rating /= 20
         return rating if 0 <= rating <= 5 else None
-    except ValueError:
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

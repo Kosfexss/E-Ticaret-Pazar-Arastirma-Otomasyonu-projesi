@@ -1,0 +1,83 @@
+"""Fast, offline smoke tests for core parsing, ranking, and imports."""
+
+import importlib
+import unittest
+
+from connectors import _parse_average_rating, _parse_price
+from workflow import _deduplicate_product_candidates
+
+
+class SmokeTests(unittest.TestCase):
+    def test_core_modules_import(self):
+        modules = (
+            "agents",
+            "connectors",
+            "database",
+            "llm_client",
+            "main",
+            "rag_engine",
+            "web_collector",
+            "workflow",
+        )
+        for module_name in modules:
+            with self.subTest(module=module_name):
+                self.assertIsNotNone(importlib.import_module(module_name))
+
+    def test_localized_prices_and_ratings_parse(self):
+        self.assertEqual(_parse_price("12.450,00 TL"), 12450.0)
+        self.assertEqual(_parse_price("₺12.450"), 12450.0)
+        self.assertEqual(_parse_price("12450 TL"), 12450.0)
+        self.assertIsNone(_parse_price("0 TL"))
+        self.assertEqual(_parse_average_rating("4,7 / 5"), 4.7)
+        self.assertEqual(_parse_average_rating("80%"), 4.0)
+
+    def test_duplicate_products_keep_best_record_and_offers(self):
+        candidates = [
+            {
+                "record_id": "lower-confidence",
+                "canonical_id": None,
+                "raw_title": "Samsung Galaxy S24 128GB Smartphone",
+                "raw_brand": "Samsung",
+                "raw_model": "SM-S921B",
+                "data_confidence_score": 70.0,
+                "match_confidence": 0.7,
+                "fetched_at": "2026-01-01",
+                "price": 31999.0,
+                "currency": "TRY",
+                "quality_score": 4.5,
+                "source_name": "Store A",
+                "source_url": "https://store-a.example/product",
+            },
+            {
+                "record_id": "best-confidence",
+                "canonical_id": None,
+                "raw_title": "Samsung Galaxy S24 128 GB Akıllı Telefon",
+                "raw_brand": "Samsung",
+                "raw_model": "SM-S921B",
+                "data_confidence_score": 95.0,
+                "match_confidence": 0.95,
+                "fetched_at": "2026-01-02",
+                "price": 30999.0,
+                "currency": "TRY",
+                "quality_score": 4.6,
+                "source_name": "Store B",
+                "source_url": "https://store-b.example/product",
+            },
+        ]
+
+        products = _deduplicate_product_candidates(candidates)
+
+        self.assertEqual(len(products), 1)
+        self.assertEqual(products[0]["record_id"], "best-confidence")
+        self.assertEqual(
+            {offer["record_id"] for offer in products[0]["alternatives"]},
+            {"lower-confidence"},
+        )
+        self.assertEqual(
+            {offer["source_name"] for offer in products[0]["price_options"]},
+            {"Store A", "Store B"},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

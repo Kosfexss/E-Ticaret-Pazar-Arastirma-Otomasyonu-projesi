@@ -11,6 +11,7 @@ import math
 import re
 import sqlite3
 import socket
+import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -68,7 +69,7 @@ RATING_PATTERNS = (
 # Katman: ajan veri hazırlığı. Metin girdisinden TL/TRY tutar adaylarını ayrıştırır.
 # Dönüş: son geçerli pozitif ve sonlu fiyat veya None; başlık/yıl parçalarının yanlış fiyat olmasını sınırlar.
 def _parse_price(text: str) -> float | None:
-    """Metinde açıkça bulunan son geçerli pozitif TL/TRY tutarını çıkarır."""
+    """Metinde açikça bulunan son geçerli pozitif TL/TRY tutarini çikarir."""
     # Metindeki fiyat adaylarını yerel sayı biçimlerine göre çözüp son geçerli tutarı seçer.
     prices: list[tuple[int, float]] = []
     for match in PRICE_PATTERN.finditer(text):
@@ -109,7 +110,7 @@ def _parse_price(text: str) -> float | None:
 
 
 def _parse_rating(text: str) -> float | None:
-    """Normalize an explicitly stated 0-5, 0-100, or percentage score to 0-5."""
+    """Açikça belirtilmiş 0-5, 0-100 veya yüzde cinsinden bir puani, 0-5 araliğina normalize edin."""
     for pattern_index, pattern in enumerate(RATING_PATTERNS):
         for match in pattern.finditer(text):
             context = text[max(0, match.start() - 24):match.end() + 24].casefold()
@@ -135,13 +136,13 @@ def _parse_rating(text: str) -> float | None:
 # Katman: canlı kaynak kanıtı sınıflama. Arama özeti metnini alır; yorum/puan göstergesi varsa True döndürür.
 # Ürün arama özetinin yorum kaydı olarak eklenmesini yalnızca anahtar terim veya puan kalıbı destekler.
 def _is_review_snippet(text: str) -> bool:
-    """Yorum göstergesi veya açık puan içeren arama metnini tanır."""
+    """Yorum göstergesi veya açik puan içeren arama metnini tanir."""
     # Arama metninde yorum veya puan göstergesi varsa kanıt adayı sayar.
     return bool(REVIEW_PATTERN.search(text) or _parse_rating(text) is not None)
 
 
 def _matches_selected_source(source_name: str, selected_source: str) -> bool:
-    """Match a search-result host against a domain or a free-form store name."""
+    """Bir arama sonucu ana bilgisayarini (host), bir alan adi veya serbest biçimli bir mağaza adiyla eşleştirin"""
     host = normalize_text(source_name).removeprefix("www.").strip(".")
     target = normalize_text(selected_source).removeprefix("www.").strip(".")
     if not host or not target:
@@ -160,7 +161,7 @@ def _expanded_live_search_queries(
     analysis_criteria: str | None = None,
     campaign_context: str | None = None,
 ) -> list[str]:
-    """Return bounded product, price, variant, and review-oriented search alternatives."""
+    """Sınırlandırılmış ürün, fiyat, varyant ve değerlendirme odaklı arama alternatifleri döndürün."""
     normalized_query = normalize_text(query).replace("ı", "i")
     candidates = []
     normalized_category = normalize_text(category).replace("ı", "i")
@@ -202,7 +203,7 @@ def _expanded_live_search_queries(
 
 
 def _metadata_values(value: Any, accepted_keys: set[str]) -> list[Any]:
-    """Find explicit product values in nested search-result metadata."""
+    """Açikça belirtilmiş ürün değerlerini içeren iç içe arama sonucu metadatasini bulur."""
     found = []
     if isinstance(value, dict):
         for key, nested_value in value.items():
@@ -219,7 +220,7 @@ def _metadata_values(value: Any, accepted_keys: set[str]) -> list[Any]:
 
 
 def _flatten_search_text(value: Any) -> list[str]:
-    """Flatten text-bearing metadata while retaining field labels for score parsing."""
+    """Açikça belirtilmiş metin içeren metadatasini düzleştirin ve puan parsingi için alan etiketlerini koruyun."""
     text_parts = []
     if isinstance(value, dict):
         for key, nested_value in value.items():
@@ -236,7 +237,7 @@ def _flatten_search_text(value: Any) -> list[str]:
 
 
 class _ProductPageParser(HTMLParser):
-    """Collect bounded page text, metadata tags, and JSON-LD script contents."""
+    """Sayfa metnini, meta etiketlerini ve JSON-LD betik içeriklerini (sınırlandırılmış şekilde) toplayın."""
 
     def __init__(self) -> None:
         """Sayfa metni ve yapılandırılmış metaveri için sınırlı tamponları hazırlar."""
@@ -297,7 +298,7 @@ class _ProductPageParser(HTMLParser):
 
 @lru_cache(maxsize=256)
 def _is_public_hostname(hostname: str, port: int) -> bool:
-    """Reject localhost and private/reserved destinations before fetching result pages."""
+    """Genel erişimli ana bilgisayarları kabul eder ve localhost ile özel/ayrılmış hedefleri reddeder."""
     host = hostname.rstrip(".").casefold()
     if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         return False
@@ -651,6 +652,7 @@ def collect_live_market_data(
     for selected_source in search_targets:
         matched_results: list[dict[str, Any]] = []
         source_result_count = 0
+        source_result_urls: set[str] = set()
         attempted_queries: list[str] = []
         for query_variant in query_variants:
             if "." in selected_source and " " not in selected_source:
@@ -660,35 +662,56 @@ def collect_live_market_data(
             else:
                 source_query = query_variant
             attempted_queries.append(source_query)
-            try:
-                search_results = DDGS(timeout=10).text(
-                    source_query,
-                    region="tr-tr",
-                    max_results=max_results,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Canlı web araması başarısız: kaynak=%s sorgu=%r hata=%s: %s",
-                    selected_source or "genel arama",
-                    source_query,
-                    type(exc).__name__,
-                    exc,
-                )
+            search_results = None
+            for attempt in range(3):
+                try:
+                    search_results = DDGS(timeout=10).text(
+                        source_query,
+                        region="tr-tr",
+                        max_results=max_results,
+                    )
+                    break
+                except Exception as exc:
+                    logger.warning(
+                        "Canlı web araması denemesi başarısız: kaynak=%s sorgu=%r "
+                        "deneme=%d/3 hata=%s: %s",
+                        selected_source or "genel arama",
+                        source_query,
+                        attempt + 1,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    if attempt < 2:
+                        time.sleep(0.35 * (attempt + 1))
+            if search_results is None:
                 continue
 
             matched_results = _usable_live_search_results(
                 search_results, selected_source
             )
-            if matched_results:
-                source_result_count += len(matched_results)
+            new_results = []
+            for result in matched_results:
+                result_url = str(result.get("href") or result.get("url") or "")
+                normalized_result_url = result_url.rstrip("/").casefold()
+                if normalized_result_url not in source_result_urls:
+                    source_result_urls.add(normalized_result_url)
+                    new_results.append(result)
+            if new_results:
+                source_result_count = len(source_result_urls)
                 if query_variant != search_query:
                     logger.info(
                         "Canlı arama sorgu çeşidi kayıt buldu: kaynak=%s sorgu=%r",
                         selected_source or "genel arama",
                         query_variant,
                     )
-                results.extend(matched_results)
-
+                results.extend(new_results)
+            else:
+                logger.info(
+                    "Canlı arama sonuçları kullanılabilir aday üretmedi: kaynak=%s "
+                    "sorgu=%r",
+                    selected_source or "genel arama",
+                    source_query,
+                )
         if not source_result_count:
             logger.warning(
                 "Canlı arama kullanılabilir sonuç döndürmedi: kaynak=%s sorgu=%r "
@@ -1337,6 +1360,250 @@ def run_product_category_agent(conn: sqlite3.Connection, run_id: str) -> str:
     )
 
 
+def compare_query_history(
+    conn: sqlite3.Connection,
+    run_id: str,
+) -> dict[str, Any] | None:
+    """Compare the current query with its most recent completed run in the same category."""
+    run = conn.execute(
+        """
+        SELECT researcher_query, selected_category
+        FROM research_runs
+        WHERE run_id = ?
+        """,
+        (run_id,),
+    ).fetchone()
+    if run is None:
+        raise ValueError(f"Araştırma koşusu bulunamadı: {run_id}")
+
+    previous_run = conn.execute(
+        """
+        SELECT run_id, created_at
+        FROM research_runs
+        WHERE run_id != ?
+          AND status = 'completed'
+          AND LOWER(TRIM(researcher_query)) = LOWER(TRIM(?))
+          AND COALESCE(LOWER(TRIM(selected_category)), '') =
+              COALESCE(LOWER(TRIM(?)), '')
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        (
+            run_id,
+            run["researcher_query"],
+            run["selected_category"],
+        ),
+    ).fetchone()
+    if previous_run is None:
+        return None
+
+    def load_observations(observation_run_id: str) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            """
+            SELECT record_id, canonical_id, raw_title, source_name, price,
+                   currency, data_quality_flags, missing_duplicate_flag,
+                   review_status
+            FROM raw_product_records
+            WHERE run_id = ?
+              AND price > 0
+              AND COALESCE(missing_duplicate_flag, 'none')
+                  NOT IN ('duplicate', 'missing_and_duplicate')
+              AND review_status != 'analyst_rejected'
+            """,
+            (observation_run_id,),
+        ).fetchall()
+        observations = []
+        for row in rows:
+            try:
+                flags = json.loads(row["data_quality_flags"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                flags = []
+            if not isinstance(flags, list) or "historical_database_fallback" in flags:
+                continue
+            try:
+                price = float(row["price"])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(price) or price <= 0:
+                continue
+            canonical_id = row["canonical_id"]
+            title_key = normalize_text(row["raw_title"])
+            if not canonical_id and not title_key:
+                continue
+            observations.append(
+                {
+                    "product_key": (
+                        f"id:{canonical_id}"
+                        if canonical_id
+                        else f"title:{title_key}"
+                    ),
+                    "price": price,
+                    "currency": str(row["currency"] or "TRY").strip().upper(),
+                    "source_name": str(row["source_name"] or "").strip(),
+                }
+            )
+        return observations
+
+    current = load_observations(run_id)
+    previous = load_observations(previous_run["run_id"])
+    current_prices: dict[tuple[str, str], list[float]] = {}
+    previous_prices: dict[tuple[str, str], list[float]] = {}
+    for observation in current:
+        current_prices.setdefault(
+            (observation["product_key"], observation["currency"]), []
+        ).append(observation["price"])
+    for observation in previous:
+        previous_prices.setdefault(
+            (observation["product_key"], observation["currency"]), []
+        ).append(observation["price"])
+
+    common_keys = sorted(current_prices.keys() & previous_prices.keys())
+    price_changes = []
+    for key in common_keys:
+        current_average = sum(current_prices[key]) / len(current_prices[key])
+        previous_average = sum(previous_prices[key]) / len(previous_prices[key])
+        price_changes.append(
+            {
+                "currency": key[1],
+                "current_average": current_average,
+                "previous_average": previous_average,
+                "change_percent": (
+                    (current_average - previous_average) / previous_average * 100
+                    if previous_average > 0
+                    else None
+                ),
+            }
+        )
+
+    currency_counts: dict[str, int] = {}
+    for change in price_changes:
+        currency_counts[change["currency"]] = (
+            currency_counts.get(change["currency"], 0) + 1
+        )
+    comparison_currency = (
+        max(currency_counts, key=lambda currency: (currency_counts[currency], currency))
+        if currency_counts
+        else None
+    )
+    comparable_changes = [
+        change
+        for change in price_changes
+        if change["currency"] == comparison_currency
+        and change["change_percent"] is not None
+    ]
+    current_average_price = (
+        sum(item["current_average"] for item in comparable_changes)
+        / len(comparable_changes)
+        if comparable_changes
+        else None
+    )
+    previous_average_price = (
+        sum(item["previous_average"] for item in comparable_changes)
+        / len(comparable_changes)
+        if comparable_changes
+        else None
+    )
+    current_lowest = [
+        price
+        for (product_key, currency), prices in current_prices.items()
+        if currency == comparison_currency
+        and (product_key, currency) in common_keys
+        for price in prices
+    ]
+    previous_lowest = [
+        price
+        for (product_key, currency), prices in previous_prices.items()
+        if currency == comparison_currency
+        and (product_key, currency) in common_keys
+        for price in prices
+    ]
+    current_sources = sorted(
+        {item["source_name"] for item in current if item["source_name"]},
+        key=str.casefold,
+    )
+    previous_sources = sorted(
+        {item["source_name"] for item in previous if item["source_name"]},
+        key=str.casefold,
+    )
+    current_source_set = {source.casefold() for source in current_sources}
+    previous_source_set = {source.casefold() for source in previous_sources}
+    previous_names_by_key = {source.casefold(): source for source in previous_sources}
+    current_names_by_key = {source.casefold(): source for source in current_sources}
+
+    return {
+        "previous_run_id": previous_run["run_id"],
+        "previous_run_created_at": previous_run["created_at"],
+        "currency": comparison_currency,
+        "comparable_product_count": len(comparable_changes),
+        "average_price_change_percent": (
+            (current_average_price - previous_average_price)
+            / previous_average_price
+            * 100
+            if current_average_price is not None
+            and previous_average_price is not None
+            and previous_average_price > 0
+            else None
+        ),
+        "current_average_price": current_average_price,
+        "previous_average_price": previous_average_price,
+        "current_lowest_price": min(current_lowest) if current_lowest else None,
+        "previous_lowest_price": min(previous_lowest) if previous_lowest else None,
+        "lowest_price_difference": (
+            min(current_lowest) - min(previous_lowest)
+            if current_lowest and previous_lowest
+            else None
+        ),
+        "added_sources": sorted(
+            (
+                current_names_by_key[key]
+                for key in current_source_set - previous_source_set
+            ),
+            key=str.casefold,
+        ),
+        "removed_sources": sorted(
+            (
+                previous_names_by_key[key]
+                for key in previous_source_set - current_source_set
+            ),
+            key=str.casefold,
+        ),
+        "current_sources": current_sources,
+        "previous_sources": previous_sources,
+    }
+
+
+def _history_comparison_summary(comparison: dict[str, Any] | None) -> str:
+    """Format database-derived history metrics for analyst-facing report text."""
+    if comparison is None:
+        return "Geçmiş karşılaştırması: aynı sorgu ve kategori için önceki tamamlanmış koşu bulunamadı."
+    previous_run_id = comparison["previous_run_id"]
+    parts = [f"Önceki koşu ({previous_run_id}) ile geçmiş karşılaştırması:"]
+    percent_change = comparison["average_price_change_percent"]
+    currency = comparison["currency"] or "ortak para birimi"
+    if percent_change is not None:
+        parts.append(
+            f"karşılaştırılabilir {comparison['comparable_product_count']} ürünün "
+            f"ortalama fiyat değişimi %{percent_change:+.2f} ({currency})"
+        )
+    else:
+        parts.append("ortak ürün/para biriminde karşılaştırılabilir fiyat bulunamadı")
+    lowest_difference = comparison["lowest_price_difference"]
+    if lowest_difference is not None:
+        parts.append(
+            f"en düşük fiyat farkı {lowest_difference:+.2f} {currency}"
+        )
+    if comparison["added_sources"]:
+        parts.append("yeni kaynaklar: " + ", ".join(comparison["added_sources"]))
+    if comparison["removed_sources"]:
+        parts.append(
+            "artık görünmeyen kaynaklar: "
+            + ", ".join(comparison["removed_sources"])
+        )
+    if not comparison["added_sources"] and not comparison["removed_sources"]:
+        parts.append("öne çıkan kaynak kümesi değişmedi")
+    return "; ".join(parts) + "."
+
+
 # Katman: uzman ajan 2 / fiyat ve rakip gözlemi. Bağlantı ve koşu kimliğini alır.
 # Dönüş: kanıtlı rapor kimliği; aynı kaynak içindeki tarih değişimini kaynaklar arası farktan ayırır.
 # Bu ajan yalnızca gözlemleri karşılaştırır; otomatik fiyatlama, satın alma veya mağaza değişikliği yapmaz.
@@ -1350,6 +1617,9 @@ def run_price_competitor_agent(conn: sqlite3.Connection, run_id: str) -> str:
         """,
         (run_id,),
     ).fetchone()
+    history_summary = _history_comparison_summary(
+        compare_query_history(conn, run_id)
+    )
     run_rows = conn.execute(
         "SELECT canonical_id FROM raw_product_records WHERE run_id = ? AND canonical_id IS NOT NULL",
         (run_id,),
@@ -1432,6 +1702,7 @@ def run_price_competitor_agent(conn: sqlite3.Connection, run_id: str) -> str:
                 "\nKampanya yorumu için analist bağlamı (kaynakta doğrulanmış "
                 f"kampanya iddiası değildir): {run['campaign_context']}"
             )
+        insight += f"\n\n{history_summary}"
         return _save_or_update_pending_analysis_report(
             conn,
             run_id,
@@ -1522,6 +1793,7 @@ def run_price_competitor_agent(conn: sqlite3.Connection, run_id: str) -> str:
             "\nKampanya yorumu için analist bağlamı (kaynakta doğrulanmış kampanya "
             f"iddiası değildir): {run['campaign_context']}"
         )
+    insight += f"\n\n{history_summary}"
     return _save_or_update_pending_analysis_report(
         conn, run_id, "price_competitor", insight, evidence
     )

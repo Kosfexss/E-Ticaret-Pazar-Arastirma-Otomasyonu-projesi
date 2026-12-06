@@ -5,7 +5,9 @@ mevcut uygulama API'lerine iletir; iş kurallarını burada yeniden uygulamaz.
 """
 
 from datetime import datetime
+import csv
 import html
+import io
 import json
 import re
 
@@ -126,6 +128,322 @@ def _format_insight(value):
     }.items():
         text = re.sub(rf"\b{field_name}\b", label, text, flags=re.IGNORECASE)
     return text
+
+
+def _historical_summary(comparison):
+    """Turn optional historical metrics into a short analyst-facing summary."""
+    if not isinstance(comparison, dict):
+        return "Bu sorgu ve kategori için önceki tamamlanmış koşu bulunamadı."
+    currency = comparison.get("currency") or "ortak para birimi"
+    try:
+        change = float(comparison.get("average_price_change_percent"))
+    except (TypeError, ValueError, OverflowError):
+        change = None
+    if change is None:
+        price_summary = "Ortak ürünlerde karşılaştırılabilir fiyat yok."
+    else:
+        price_summary = (
+            f"Ortalama fiyat değişimi %{change:+.2f} ({currency})"
+        )
+    try:
+        lowest_difference = float(comparison.get("lowest_price_difference"))
+    except (TypeError, ValueError, OverflowError):
+        lowest_difference = None
+    if lowest_difference is not None:
+        price_summary += (
+            f"; en düşük fiyat farkı {lowest_difference:+.2f} {currency}"
+        )
+    source_changes = []
+    added = comparison.get("added_sources") or []
+    removed = comparison.get("removed_sources") or []
+    if not isinstance(added, list):
+        added = []
+    if not isinstance(removed, list):
+        removed = []
+    if added:
+        source_changes.append("Yeni kaynaklar: " + ", ".join(added))
+    if removed:
+        source_changes.append("Artık görünmeyen kaynaklar: " + ", ".join(removed))
+    if not source_changes:
+        source_changes.append("Kaynak kümesinde belirgin değişiklik yok")
+    return (
+        f"Önceki koşuyla karşılaştırma: {price_summary}. "
+        + "; ".join(source_changes)
+        + "."
+    )
+
+
+def _approval_reason(record):
+    """Explain why a pending product record needs a human decision."""
+    confidence = record.get("match_confidence")
+    reasons = []
+    try:
+        confidence = float(confidence) if confidence is not None else None
+    except (TypeError, ValueError, OverflowError):
+        confidence = None
+    if confidence is None:
+        reasons.append("Eşleşme güveni hesaplanamamış")
+    elif confidence < 0.8:
+        reasons.append(f"Eşleşme güveni düşük (%{confidence * 100:.0f})")
+
+    flags = record.get("data_quality_flags") or []
+    if isinstance(flags, str):
+        try:
+            flags = json.loads(flags)
+        except (json.JSONDecodeError, TypeError):
+            flags = []
+    flag_labels = {
+        "missing_title": "ürün adı eksik",
+        "missing_brand": "marka bilgisi eksik",
+        "missing_model": "model bilgisi eksik",
+        "missing_category": "kategori bilgisi eksik",
+        "missing_price": "fiyat bilgisi eksik",
+        "invalid_price": "fiyat biçimi geçersiz",
+        "duplicate_in_run": "benzer kayıt bulunuyor",
+    }
+    if isinstance(flags, list):
+        reasons.extend(
+            flag_labels[flag]
+            for flag in flags
+            if isinstance(flag, str) and flag in flag_labels
+        )
+    if record.get("missing_duplicate_flag") in {
+        "duplicate",
+        "missing_and_duplicate",
+    } and "benzer kayıt bulunuyor" not in reasons:
+        reasons.append("benzer kayıt bulunuyor")
+    if not reasons:
+        reasons.append("Kayıt otomatik onay eşiğini geçmedi; başlık ve kaynak doğrulanmalı")
+    return "İnceleme nedeni: " + "; ".join(dict.fromkeys(reasons)) + "."
+
+
+def _filter_rankings(
+    items,
+    *,
+    minimum_price,
+    maximum_price,
+    minimum_rating,
+    selected_sources,
+    rating_table=False,
+):
+    """Apply display-only price, rating, and seller filters to ranking rows."""
+    filtered = []
+    for item in items:
+        price = item.get("lowest_price")
+        if price is None:
+            price = item.get("price")
+        try:
+            price = float(price) if price is not None else None
+        except (TypeError, ValueError, OverflowError):
+            price = None
+        if price is None and (minimum_price > 0 or maximum_price > 0):
+            continue
+        if price is not None and price < minimum_price:
+            continue
+        if maximum_price > 0 and (price is None or price > maximum_price):
+            continue
+        rating = (
+            item.get("quality_score")
+            if rating_table
+            else item.get("rating_score", item.get("quality_score"))
+        )
+        try:
+            rating = float(rating) if rating is not None else None
+        except (TypeError, ValueError, OverflowError):
+            rating = None
+        if minimum_rating > 0 and (rating is None or rating < minimum_rating):
+            continue
+        if selected_sources and item.get("source_name") not in selected_sources:
+            continue
+        filtered.append(item)
+    return filtered
+
+
+def _export_row(item, ranking_type):
+    """Reduce a ranking item to user-facing report fields."""
+    rating = item.get("rating_score")
+    if rating is None:
+        rating = item.get("quality_score")
+    alternatives = item.get("alternative_sources") or []
+    if not isinstance(alternatives, list):
+        alternatives = []
+    price_options = item.get("price_options") or []
+    if not isinstance(price_options, list):
+        price_options = []
+    return {
+        "sıralama_türü": ranking_type,
+        "sıra": item.get("rank"),
+        "ürün": item.get("raw_title") or "Ürün adı yok",
+        "fiyat": item.get("lowest_price", item.get("price")),
+        "para_birimi": item.get("lowest_price_currency") or item.get("currency") or "TRY",
+        "puan": rating,
+        "değer_skoru": item.get("deger_skoru"),
+        "kaynak": item.get("source_name") or "Kaynak bilgisi yok",
+        "kaynak_url": item.get("source_url") or "",
+        "gözlem_tarihi": item.get("fetched_at") or "",
+        "alternatif_kaynaklar": ", ".join(str(source) for source in alternatives),
+        "diğer_fiyatlar": "; ".join(
+            f"{option.get('source_name') or 'Kaynak'}: "
+            f"{option.get('price')} {option.get('currency') or 'TRY'}"
+            for option in price_options
+            if isinstance(option, dict)
+            and option.get("record_id") != item.get("record_id")
+        ),
+    }
+
+
+def _build_export_content(
+    export_format,
+    *,
+    run,
+    rankings,
+    price_rows,
+    quality_rows,
+    value_rows,
+    filters,
+    reports,
+):
+    """Build portable JSON, CSV, or Markdown for the current research view."""
+    historical = rankings.get("historical_comparison")
+    sources = run.get("selected_sources") or []
+    if isinstance(sources, str):
+        try:
+            sources = json.loads(sources)
+        except (json.JSONDecodeError, TypeError):
+            sources = []
+    if not isinstance(sources, list):
+        sources = []
+    payload = {
+        "özet": {
+            "araştırma": run.get("researcher_query") or "",
+            "durum": run.get("status") or "bilinmiyor",
+            "kategori": run.get("selected_category") or "Tümü",
+            "kaynaklar": [str(source) for source in sources],
+            "tarih_aralığı": {
+                "başlangıç": run.get("date_range_start"),
+                "bitiş": run.get("date_range_end"),
+            },
+            "analiz_ölçütleri": run.get("analysis_criteria") or "",
+            "kampanya_bağlamı": run.get("campaign_context") or "",
+            "kayıt_sayısı": rankings.get("total_records", 0),
+            "öncelik_modu": rankings.get("priority_mode") or "dengeli",
+        },
+        "filtreler": filters,
+        "geçmiş_karşılaştırması": (
+            historical if isinstance(historical, dict) else None
+        ),
+        "sonuçlar": {
+            "fiyat": [_export_row(item, "Fiyat") for item in price_rows],
+            "puan": [_export_row(item, "Puan") for item in quality_rows],
+            "değer": [_export_row(item, "Değer") for item in value_rows],
+        },
+        "rapor_özetleri": [
+            {
+                "tür": REPORT_TYPE_LABELS.get(
+                    report.get("agent_type"), "Araştırma analizi"
+                ),
+                "durum": ANALYST_STATUS_LABELS.get(
+                    report.get("analyst_status"), "İnceleme durumu bilinmiyor"
+                ),
+                "özet": _format_insight(report.get("generated_insight") or ""),
+            }
+            for report in reports
+        ],
+    }
+    if export_format == "json":
+        return json.dumps(payload, ensure_ascii=False, indent=2), "application/json"
+
+    rows = [
+        *payload["sonuçlar"]["fiyat"],
+        *payload["sonuçlar"]["puan"],
+        *payload["sonuçlar"]["değer"],
+    ]
+    if export_format == "csv":
+        output = io.StringIO(newline="")
+        summary_fields = {
+            "araştırma": payload["özet"]["araştırma"],
+            "durum": payload["özet"]["durum"],
+            "kategori": payload["özet"]["kategori"],
+            "kaynaklar": ", ".join(payload["özet"]["kaynaklar"]),
+            "tarih_aralığı": (
+                f"{payload['özet']['tarih_aralığı']['başlangıç'] or ''} – "
+                f"{payload['özet']['tarih_aralığı']['bitiş'] or ''}"
+            ),
+            "analiz_ölçütleri": payload["özet"]["analiz_ölçütleri"],
+            "kampanya_bağlamı": payload["özet"]["kampanya_bağlamı"],
+            "kayıt_sayısı": payload["özet"]["kayıt_sayısı"],
+            "öncelik_modu": payload["özet"]["öncelik_modu"],
+            "filtreler": json.dumps(filters, ensure_ascii=False),
+            "geçmiş_karşılaştırması": _historical_summary(historical),
+        }
+        csv_rows = [{**summary_fields, **row} for row in rows] or [summary_fields]
+        fieldnames = list(csv_rows[0]) if rows else [
+            *summary_fields,
+            "sıralama_türü",
+            "sıra",
+            "ürün",
+            "fiyat",
+            "para_birimi",
+            "puan",
+            "değer_skoru",
+            "kaynak",
+            "kaynak_url",
+            "gözlem_tarihi",
+            "alternatif_kaynaklar",
+            "diğer_fiyatlar",
+        ]
+        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(csv_rows)
+        return output.getvalue(), "text/csv"
+
+    lines = [
+        f"# Araştırma Özeti: {payload['özet']['araştırma']}",
+        "",
+        f"- Durum: {payload['özet']['durum']}",
+        f"- Kategori: {payload['özet']['kategori']}",
+        f"- Kayıt sayısı: {payload['özet']['kayıt_sayısı']}",
+        f"- Değer skoru önceliği: {payload['özet']['öncelik_modu']}",
+        f"- Tarih aralığı: {payload['özet']['tarih_aralığı']['başlangıç'] or 'Belirtilmedi'} – "
+        f"{payload['özet']['tarih_aralığı']['bitiş'] or 'Belirtilmedi'}",
+        f"- Kaynaklar: {', '.join(payload['özet']['kaynaklar']) or 'Belirtilmedi'}",
+        f"- Analiz ölçütleri: {payload['özet']['analiz_ölçütleri'] or 'Belirtilmedi'}",
+        f"- Kampanya bağlamı: {payload['özet']['kampanya_bağlamı'] or 'Belirtilmedi'}",
+        f"- Uygulanan filtreler: {json.dumps(filters, ensure_ascii=False)}",
+        f"- Geçmiş karşılaştırması: {_historical_summary(historical)}",
+    ]
+    for section, title in (
+        ("fiyat", "Fiyat sıralaması"),
+        ("puan", "Puan sıralaması"),
+        ("değer", "Değer skoru sıralaması"),
+    ):
+        lines.extend(["", f"## {title}", ""])
+        table_rows = payload["sonuçlar"][section]
+        if not table_rows:
+            lines.append("Filtrelere uyan sonuç bulunamadı.")
+            continue
+        lines.extend(
+            [
+                "| Sıra | Ürün | Fiyat | Puan | Değer skoru | Kaynak | Tarih |",
+                "|---:|---|---:|---:|---:|---|---|",
+            ]
+        )
+        for item in table_rows:
+            escaped_title = str(item["ürün"]).replace("|", "&#124;")
+            lines.append(
+                f"| {item['sıra'] or ''} | {escaped_title} | "
+                f"{item['fiyat'] if item['fiyat'] is not None else ''} "
+                f"{item['para_birimi']} | {item['puan'] if item['puan'] is not None else ''} | "
+                f"{item['değer_skoru'] if item['değer_skoru'] is not None else ''} | "
+                f"{item['kaynak']} | {item['gözlem_tarihi']} |"
+            )
+    if payload["rapor_özetleri"]:
+        lines.extend(["", "## Rapor özetleri"])
+        for report in payload["rapor_özetleri"]:
+            lines.extend(
+                ["", f"### {report['tür']} · {report['durum']}", report["özet"]]
+            )
+    return "\n".join(lines), "text/markdown"
 
 
 # Geniş yerleşim, metrik ve inceleme panelleri için yatay alan sağlar.
@@ -426,7 +744,8 @@ elif search_status == "failed":
 runs = conn.execute(
     """
     SELECT run_id, researcher_query, status, created_at, selected_sources,
-           selected_category, date_range_start, date_range_end, report_share_status,
+           selected_category, date_range_start, date_range_end, analysis_criteria,
+           campaign_context, report_share_status,
            (SELECT COUNT(*) FROM raw_product_records r
             WHERE r.run_id = research_runs.run_id) AS record_count,
            (SELECT COUNT(*) FROM analysis_reports a
@@ -605,14 +924,94 @@ st.divider()
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "Genel Bakış & Sıralamalar",
     "İnsan Onayı",
-    "Ajan & RAG Kanıt İzleme",
+    "Kaynak Kanıtları",
     "Geçmiş Koşular",
     "Raporlar",
 ])
 
 with tab1:
     # Aynı koşudaki tüm kaynak gözlemlerini ortak fiyat ve puan havuzunda sıralar.
-    rankings = rank_research_records(conn, active_run_id)
+    rankings = rank_research_records(conn, active_run_id) or {}
+    price_candidates = rankings.get("price_rankings", [])
+    quality_candidates = rankings.get("quality_rankings", [])
+    value_candidates = rankings.get("value_rankings", [])
+    available_sources = sorted(
+        {
+            str(item.get("source_name"))
+            for item in [*price_candidates, *quality_candidates, *value_candidates]
+            if item.get("source_name")
+        },
+        key=str.casefold,
+    )
+    with st.container(border=True):
+        st.markdown("**Sonuç filtreleri**")
+        st.caption(
+            "Filtreler mevcut sıralama görünümünü değiştirir; arama ve kaynak "
+            "toplama kapsamını değiştirmez. Üst fiyat sınırında 0, sınır yok demektir."
+        )
+        filter_columns = st.columns(4)
+        minimum_price = filter_columns[0].number_input(
+            "En düşük fiyat",
+            min_value=0.0,
+            value=0.0,
+            step=50.0,
+            key=f"ranking_min_price_{active_run_id}",
+        )
+        maximum_price = filter_columns[1].number_input(
+            "En yüksek fiyat",
+            min_value=0.0,
+            value=0.0,
+            step=50.0,
+            key=f"ranking_max_price_{active_run_id}",
+        )
+        minimum_rating = filter_columns[2].slider(
+            "Minimum puan",
+            min_value=0.0,
+            max_value=5.0,
+            value=0.0,
+            step=0.1,
+            key=f"ranking_min_rating_{active_run_id}",
+        )
+        selected_sellers = filter_columns[3].multiselect(
+            "Kaynak / satıcı",
+            options=available_sources,
+            key=f"ranking_sources_{active_run_id}",
+        )
+    filters_valid = maximum_price == 0 or maximum_price >= minimum_price
+    if not filters_valid:
+        st.warning("En yüksek fiyat, en düşük fiyattan az olamaz.")
+        price_rows = []
+        quality_rows = []
+        value_rows = []
+    else:
+        price_rows = _filter_rankings(
+            price_candidates,
+            minimum_price=minimum_price,
+            maximum_price=maximum_price,
+            minimum_rating=minimum_rating,
+            selected_sources=selected_sellers,
+        )
+        quality_rows = _filter_rankings(
+            quality_candidates,
+            minimum_price=minimum_price,
+            maximum_price=maximum_price,
+            minimum_rating=minimum_rating,
+            selected_sources=selected_sellers,
+            rating_table=True,
+        )
+        value_rows = _filter_rankings(
+            value_candidates,
+            minimum_price=minimum_price,
+            maximum_price=maximum_price,
+            minimum_rating=minimum_rating,
+            selected_sources=selected_sellers,
+        )
+    export_filters = {
+        "minimum_price": minimum_price,
+        "maximum_price": maximum_price or None,
+        "minimum_rating": minimum_rating,
+        "sources": selected_sellers,
+    }
     review_status_labels = {
         "auto_approved": "Otomatik eşleşme onayı",
         "analyst_approved": "Analist onayı",
@@ -632,31 +1031,74 @@ with tab1:
                 "Tarih, kaydın fetched_at gözlem zamanıdır; seçili koşunun tarih aralığı uygulanır. "
                 "İnceleme bekleyen satırlar geçici gözlem olarak gösterilir."
             )
+        history = rankings.get("historical_comparison")
+        history_columns = st.columns(3)
+        if isinstance(history, dict):
+            change = history.get("average_price_change_percent")
+            lowest_difference = history.get("lowest_price_difference")
+            currency = history.get("currency") or "TRY"
+            history_columns[0].metric(
+                "Ortalama fiyat değişimi",
+                f"{change:+.2f}%" if isinstance(change, (int, float)) else "Yok",
+            )
+            history_columns[1].metric(
+                "En düşük fiyat farkı",
+                (
+                    f"{lowest_difference:+.2f} {currency}"
+                    if isinstance(lowest_difference, (int, float))
+                    else "Yok"
+                ),
+            )
+            seller_changes = []
+            added_sources = history.get("added_sources")
+            removed_sources = history.get("removed_sources")
+            if not isinstance(added_sources, list):
+                added_sources = []
+            if not isinstance(removed_sources, list):
+                removed_sources = []
+            if added_sources:
+                seller_changes.append(
+                    "Yeni: " + ", ".join(str(source) for source in added_sources)
+                )
+            if removed_sources:
+                seller_changes.append(
+                    "Artık görünmeyen: "
+                    + ", ".join(str(source) for source in removed_sources)
+                )
+            history_columns[2].markdown("**Kaynak değişimi**")
+            history_columns[2].caption(
+                "; ".join(seller_changes) if seller_changes else "Belirgin değişiklik yok"
+            )
+        else:
+            history_columns[0].caption(
+                "Bu sorgu için önceki tamamlanmış koşu bulunamadı."
+            )
+        if value_rows:
+            best_value = max(
+                value_rows,
+                key=lambda item: float(item.get("deger_skoru") or 0),
+            )
+            st.metric(
+                "En yüksek değer skoru",
+                f"{float(best_value.get('deger_skoru') or 0):.1f} / 100",
+                help=best_value.get("raw_title") or "Ürün adı yok",
+            )
         price_column, quality_column = st.columns(2)
         with price_column:
             st.markdown("**Fiyat · en ucuzdan en pahalıya**")
-            if rankings["price_rankings"]:
+            if price_rows:
                 price_table = [
                     {
                         "Sıra": item["rank"],
                         "Ürün adı": item["raw_title"],
                         "Fiyat": item["price"],
                         "Para birimi": item["currency"],
+                        "Değer skoru": item.get("deger_skoru"),
                         "Kaynak Site": item["source_name"],
                         "Tarih": _format_timestamp(item["fetched_at"]),
-                        "Veri türü": (
-                            "Önceki koşu yedeği · "
-                            f"{item['fallback_source_run_id'][:8]}"
-                            if item.get("is_database_fallback")
-                            and item.get("fallback_source_run_id")
-                            else "Mevcut koşu kaydı"
-                        ),
                         "Kaynak bağlantısı": item["source_url"],
-                        "İnceleme durumu": review_status_labels.get(
-                            item["review_status"], item["review_status"]
-                        ),
                     }
-                    for item in rankings["price_rankings"]
+                    for item in price_rows
                 ]
                 st.dataframe(
                     price_table,
@@ -665,6 +1107,9 @@ with tab1:
                     column_config={
                         "Sıra": st.column_config.NumberColumn("Sıra", format="%d"),
                         "Fiyat": st.column_config.NumberColumn("Fiyat", format="%.2f"),
+                        "Değer skoru": st.column_config.NumberColumn(
+                            "Değer skoru", format="%.1f"
+                        ),
                         "Kaynak bağlantısı": st.column_config.LinkColumn(
                             "Kaynak bağlantısı", display_text="Aç"
                         ),
@@ -681,28 +1126,19 @@ with tab1:
                 )
 
         with quality_column:
-            st.markdown("**Kalite / puan · en düşükten en yükseğe**")
-            if rankings["quality_rankings"]:
+            st.markdown("**Kalite / puan · en yüksekten en düşüğe**")
+            if quality_rows:
                 quality_table = [
                     {
                         "Sıra": item["rank"],
                         "Ürün adı": item["raw_title"],
-                        "Puan / kalite": item["quality_score"],
+                        "Puan / kalite": item.get("quality_score"),
+                        "Değer skoru": item.get("deger_skoru"),
                         "Kaynak Site": item["source_name"],
                         "Tarih": _format_timestamp(item["fetched_at"]),
-                        "Veri türü": (
-                            "Önceki koşu yedeği · "
-                            f"{item['fallback_source_run_id'][:8]}"
-                            if item.get("is_database_fallback")
-                            and item.get("fallback_source_run_id")
-                            else "Mevcut koşu kaydı"
-                        ),
                         "Kaynak bağlantısı": item["source_url"],
-                        "İnceleme durumu": review_status_labels.get(
-                            item["review_status"], item["review_status"]
-                        ),
                     }
-                    for item in rankings["quality_rankings"]
+                    for item in quality_rows
                 ]
                 st.dataframe(
                     quality_table,
@@ -712,6 +1148,9 @@ with tab1:
                         "Sıra": st.column_config.NumberColumn("Sıra", format="%d"),
                         "Puan / kalite": st.column_config.NumberColumn(
                             "Puan / kalite", format="%.1f"
+                        ),
+                        "Değer skoru": st.column_config.NumberColumn(
+                            "Değer skoru", format="%.1f"
                         ),
                         "Kaynak bağlantısı": st.column_config.LinkColumn(
                             "Kaynak bağlantısı", display_text="Aç"
@@ -724,12 +1163,51 @@ with tab1:
                     "Kayıtlarda doğrulanabilir ürün puanı/kalite değeri bulunmuyor; puan uydurulmaz.",
                 )
 
+        with st.expander("Değer skoruna göre öne çıkan ürünler", expanded=False):
+            if value_rows:
+                st.dataframe(
+                    [
+                        {
+                            "Sıra": item.get("rank"),
+                            "Ürün adı": item.get("raw_title") or "Ürün adı yok",
+                            "Değer skoru": item.get("deger_skoru"),
+                            "Fiyat avantajı": item.get("price_advantage_score"),
+                            "Puan": item.get("rating_score"),
+                            "Veri güveni": item.get("data_confidence_score"),
+                            "Alternatif kaynaklar": " · ".join(
+                                str(source)
+                                for source in item.get("alternative_sources", [])
+                            ),
+                        }
+                        for item in value_rows
+                    ],
+                    hide_index=True,
+                    width="stretch",
+                    column_config={
+                        "Değer skoru": st.column_config.NumberColumn(
+                            "Değer skoru", format="%.1f / 100"
+                        ),
+                        "Fiyat avantajı": st.column_config.NumberColumn(
+                            "Fiyat avantajı", format="%.1f / 100"
+                        ),
+                        "Puan": st.column_config.NumberColumn("Puan", format="%.1f / 5"),
+                        "Veri güveni": st.column_config.NumberColumn(
+                            "Veri güveni", format="%.0f / 100"
+                        ),
+                    },
+                )
+            else:
+                _render_empty_state(
+                    "Değer skoru hesaplanamadı",
+                    "Filtrelere uyan fiyat veya puan verisi bulunmuyor.",
+                )
+
         with st.expander(
             "Fiyatı ve puanı eksik kayıtlar",
             expanded=False,
         ):
             issue_rows = {}
-            for item in rankings["excluded_records"]:
+            for item in rankings.get("excluded_records", []):
                 issue_rows[item["record_id"]] = {
                     "Ürün adı": item["raw_title"] or "Ürün adı yok",
                     "Kaynak Site": item["source_name"],
@@ -768,7 +1246,8 @@ with tab2:
         SELECT record_id, source_name, source_url, raw_title, raw_brand, raw_model,
                raw_variant, raw_category,
                price, currency, rating_avg, review_count, match_confidence,
-               review_status, fetched_at
+               review_status, fetched_at, data_quality_flags,
+               missing_duplicate_flag
         FROM raw_product_records
         WHERE run_id = ? AND review_status = 'needs_review'
         ORDER BY match_confidence IS NULL, match_confidence ASC, fetched_at DESC
@@ -787,6 +1266,7 @@ with tab2:
             with st.container(border=True):
                 st.subheader(rec["raw_title"])
                 _render_status_badge("İnceleme bekliyor", "needs_review")
+                st.info(_approval_reason(dict(rec)))
                 price_text = (
                     f"{rec['price']:.2f} {rec['currency'] or 'TRY'}"
                     if rec["price"] is not None
@@ -811,6 +1291,10 @@ with tab2:
                     st.write(f"**Eşleşme güveni:** {rec['match_confidence']:.0%}")
                 if rec["source_url"]:
                     st.link_button("Ürün bağlantısını aç", rec["source_url"])
+                st.caption(
+                    "Onayla: ürün ve kaynak bilgileri doğruysa eşleşmeyi kabul eder. "
+                    "Reddet: bu kaydın yanlış ürünle eşleştiğini belirtir."
+                )
 
                 # Analist notu, onay/reddet kararıyla birlikte backend'e kaydedilir.
                 # Karar güncellemesi sonrası rerun listeyi DB'deki yeni durumla yeniden çizer.
@@ -898,6 +1382,21 @@ with tab5:
                 st.caption("Listelenen ürün kayıtlarında fiyat bilgisi bulunmuyor.")
             if not evidence_count:
                 st.caption("Bu analiz için kaynak kaydı bulunmuyor.")
+            if rep["evidence_status"] == "insufficient":
+                st.info(
+                    "Onay gerekçesi: kanıt sayısı/yeterliliği sınırlı; "
+                    "bulguları onaylamadan önce kaynakları ayrıca doğrulayın."
+                )
+            elif evidence_count:
+                st.info(
+                    f"Onay gerekçesi: rapora {evidence_count} kaynak kaydı bağlı; "
+                    "bulguların bu kaynaklarla tutarlılığını kontrol edin."
+                )
+            else:
+                st.info(
+                    "Onay gerekçesi: rapora kaynak kaydı bağlı değil; "
+                    "metni doğrulamadan onaylamayın."
+                )
             if isinstance(parsed_refs, list):
                 for evidence_index, evidence in enumerate(parsed_refs):
                     if not isinstance(evidence, dict):
@@ -919,6 +1418,10 @@ with tab5:
                 "Analist Notu",
                 value=rep["analyst_notes"] or "",
                 key=f"note_{rep['report_id']}",
+            )
+            st.caption(
+                "Onayla özgün taslağı kabul eder; düzenlenmiş onay metin alanını "
+                "kaydeder; reddet bulguyu onaylı raporlardan çıkarır."
             )
             c1, c2, c3 = st.columns(3)
             if c1.button("Onayla", key=f"ok_{rep['report_id']}"):
@@ -987,8 +1490,21 @@ with tab5:
                     "değerlendirmesi gerekir. "
                     + (latest_review["evidence_notes"] or "")
                 )
+                st.info(
+                    "Onay gerekçesi: yorum kanıtı sınırlı; alıntıları ve özetin "
+                    "kanıtla uyumunu özellikle doğrulayın."
+                )
             elif not evidence_count:
                 st.caption("Bu analiz için kaynak kaydı bulunmuyor.")
+                st.info(
+                    "Onay gerekçesi: iliştirilmiş yorum kaynağı yok; özeti "
+                    "doğrulamadan onaylamayın."
+                )
+            else:
+                st.info(
+                    f"Onay gerekçesi: {evidence_count} yorum kaydı iliştirilmiş; "
+                    "alıntıların özeti desteklediğini kontrol edin."
+                )
             for evidence_index, evidence in enumerate(review_evidence):
                 st.link_button(
                     f"Yorum kaynağı · {evidence.get('review_date') or 'tarih yok'}",
@@ -1000,6 +1516,10 @@ with tab5:
                 "Analist Notu",
                 value=review_notes[0] if review_notes else "",
                 key=f"review_note_{active_run_id}",
+            )
+            st.caption(
+                "Onayla özgün özeti kabul eder; düzenlenmiş onay metni kaydeder; "
+                "reddet bu rapor sürümlerini onaylı çıktılardan çıkarır."
             )
             c1, c2, c3 = st.columns(3)
             if c1.button("Onayla", key=f"review_ok_{active_run_id}"):
@@ -1020,6 +1540,38 @@ with tab5:
                 for rep in review_reports:
                     review_analysis_report(conn, rep["report_id"], "rejected", note_val or None)
                 st.rerun()
+
+    with st.container(border=True):
+        st.subheader("Araştırma görünümünü indir")
+        st.caption(
+            "Özet, kapsam/ölçütler, uygulanan filtreler, sonuç tabloları ve rapor "
+            "özetleri seçtiğiniz biçimde indirilir."
+        )
+        export_reports = [dict(report) for report in reports]
+        export_buttons = st.columns(3)
+        for column, export_format, extension, label in zip(
+            export_buttons,
+            ("json", "csv", "markdown"),
+            ("json", "csv", "md"),
+            ("JSON", "CSV", "Markdown"),
+        ):
+            export_content, export_mime = _build_export_content(
+                export_format,
+                run=active_run,
+                rankings=rankings,
+                price_rows=price_rows,
+                quality_rows=quality_rows,
+                value_rows=value_rows,
+                filters=export_filters,
+                reports=export_reports,
+            )
+            column.download_button(
+                f"{label} indir",
+                data=export_content,
+                file_name=f"arastirma_ozeti.{extension}",
+                mime=export_mime,
+                key=f"research_export_{active_run_id}_{export_format}",
+            )
 
 with tab5:
     with st.container(border=True):
@@ -1074,7 +1626,7 @@ with tab5:
 with tab3:
     # Rapor metinlerini ve her URL/tarih/yorum referansını salt okunur izleme görünümünde sunar.
     # Bu sekme kanıtları görüntüler; rapor durumuna veya kaynak kayıtlarına yazma yapmaz.
-    st.subheader("Ajan çıktıları ve kanıt bağlantıları")
+    st.subheader("Kaynaklı rapor ve kanıtlar")
     if not reports:
         _render_empty_state(
             "İzlenecek ajan çıktısı yok",
@@ -1149,7 +1701,7 @@ with tab4:
     st.dataframe(history_rows, hide_index=True, width="stretch")
 
 with tab5:
-    st.subheader("Onaylanmış rapor ve dışa aktarım")
+    st.subheader("Onaylanmış rapor çıktısı")
     approved_bundle = build_approved_report(conn, active_run_id)
     findings = approved_bundle["approved_findings"]
     approved_records = approved_bundle.get("approved_records", [])
@@ -1208,7 +1760,7 @@ with tab5:
         conn, active_run_id, export_format
     )
     st.download_button(
-        "Raporu Dışa Aktar",
+        "Onaylı Raporu Dışa Aktar",
         data=export_content,
         file_name=filename,
         mime=mime_type,
