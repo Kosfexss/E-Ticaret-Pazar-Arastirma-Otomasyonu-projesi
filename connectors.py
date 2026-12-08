@@ -12,9 +12,15 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Callable
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.robotparser import RobotFileParser
 
 from database import (
     insert_product_review,
@@ -26,6 +32,18 @@ from database import (
 SourceConnector = Callable[[sqlite3.Connection, str, dict[str, Any]], list[str]]
 _SOURCE_CONNECTORS: dict[str, SourceConnector] = {}
 logger = logging.getLogger(__name__)
+# robots.txt kuralları için başarılı/boş yanıtlar yarım saat, erişim hataları kısa süre önbellekte tutulur.
+_ROBOTS_CACHE_TTL_SECONDS = 1800.0
+_ROBOTS_ERROR_CACHE_TTL_SECONDS = 60.0
+# Site başına en az bir saniye aralık bırakılarak aynı mağazaya paralel istek yığılması engellenir.
+_SITE_MIN_INTERVAL_SECONDS = 1.0
+_ROBOTS_MAX_BYTES = 512 * 1024
+_ROBOTS_POLICY_CACHE: dict[str, tuple[float, RobotFileParser]] = {}
+_DOMAIN_REQUEST_LOCKS: dict[str, Any] = {}
+_ROBOTS_POLICY_LOCKS: dict[str, Any] = {}
+_DOMAIN_LAST_REQUEST: dict[str, float] = {}
+_ACCESS_LOCKS_GUARD = threading.Lock()
+_ROBOTS_CACHE_GUARD = threading.Lock()
 _SITE_CATALOG = {
     "trendyol": ("trendyol.com", "Trendyol"),
     "hepsiburada": ("hepsiburada.com", "Hepsiburada"),
@@ -57,6 +75,149 @@ def resolve_site_name(value: str) -> tuple[str, str]:
         if candidate.endswith("." + domain):
             return domain, display_name
     return candidate, raw_value
+
+
+def _lock_for(lock_registry: dict[str, Any], key: str) -> Any:
+    """İstek sıralaması için anahtara bağlı kilidi thread-safe biçimde bulur veya oluşturur."""
+    # Kilit kayıt defterine tek bir koruma kilidiyle girerek aynı host için tek kilit üretir.
+    with _ACCESS_LOCKS_GUARD:
+        lock = lock_registry.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            lock_registry[key] = lock
+        return lock
+
+
+def _wait_for_domain_interval(host: str, minimum_interval: float) -> None:
+    """Aynı host için son HTTP isteğinden sonra gereken en kısa süreyi uygular."""
+    # Çağıran host kilidini tuttuğundan zaman damgası güncellemesi paralel çağrılarla yarışmaz.
+    now = time.monotonic()
+    last_request = _DOMAIN_LAST_REQUEST.get(host)
+    if last_request is not None:
+        remaining = minimum_interval - (now - last_request)
+        if remaining > 0:
+            time.sleep(remaining)
+    _DOMAIN_LAST_REQUEST[host] = time.monotonic()
+
+
+def _blocked_robots_parser(robots_url: str) -> RobotFileParser:
+    """robots.txt doğrulanamadığında tüm yolları kapatan güvenli parser üretir."""
+    # Ağ hatasında varsayılan izin vermek yerine geçici olarak tüm istek yollarını kapatır.
+    parser = RobotFileParser(robots_url)
+    parser.parse(["User-agent: *", "Disallow: /"])
+    return parser
+
+
+def _robots_parser_for(url: str) -> RobotFileParser:
+    """Origin robots.txt politikasını önbellekten veya sınırlı bir HTTP isteğinden döndürür."""
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme.casefold()}://{parsed.netloc.casefold()}"
+    robots_url = f"{origin}/robots.txt"
+    host = (parsed.hostname or "").casefold().rstrip(".")
+    cache_key = origin
+    with _ROBOTS_CACHE_GUARD:
+        cached = _ROBOTS_POLICY_CACHE.get(cache_key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+
+    # Aynı origin için yalnızca bir iş parçacığı robots.txt indirir; bekleyenler önbelleği yeniden denetler.
+    policy_lock = _lock_for(_ROBOTS_POLICY_LOCKS, cache_key)
+    with policy_lock:
+        with _ROBOTS_CACHE_GUARD:
+            cached = _ROBOTS_POLICY_CACHE.get(cache_key)
+            if cached and cached[0] > time.monotonic():
+                return cached[1]
+
+        parser: RobotFileParser
+        cache_ttl = _ROBOTS_CACHE_TTL_SECONDS
+        domain_lock = _lock_for(_DOMAIN_REQUEST_LOCKS, host)
+        try:
+            # robots.txt isteğinin kendisi de aynı domain başına hız sınırına uyar ve yönlendirme izlemez.
+            with domain_lock:
+                _wait_for_domain_interval(host, _SITE_MIN_INTERVAL_SECONDS)
+                request = Request(
+                    robots_url,
+                    headers={"User-Agent": "MarketResearch"},
+                    method="GET",
+                )
+                opener = build_opener(_NoRedirect())
+                with opener.open(request, timeout=5) as response:
+                    body = response.read(_ROBOTS_MAX_BYTES + 1)
+                if len(body) > _ROBOTS_MAX_BYTES:
+                    raise ValueError("robots.txt boyut sınırını aştı.")
+                parser = RobotFileParser(robots_url)
+                parser.parse(body.decode("utf-8", errors="replace").splitlines())
+        except HTTPError as exc:
+            # RFC robots davranışına göre bulunmayan dosya boş politika sayılır; erişim/diğer HTTP hataları kapanır.
+            if exc.code in {404, 410}:
+                parser = RobotFileParser(robots_url)
+                parser.parse([])
+            else:
+                parser = _blocked_robots_parser(robots_url)
+                cache_ttl = _ROBOTS_ERROR_CACHE_TTL_SECONDS
+                logger.info(
+                    "robots.txt politikası güvenli biçimde kapatıldı: host=%s http=%s",
+                    host,
+                    exc.code,
+                )
+            exc.close()
+        except (URLError, TimeoutError, OSError, UnicodeError, ValueError) as exc:
+            # Zaman aşımı, bozuk içerik veya ağ hatası sırasında sayfa isteği yapılmaz.
+            parser = _blocked_robots_parser(robots_url)
+            cache_ttl = _ROBOTS_ERROR_CACHE_TTL_SECONDS
+            logger.info(
+                "robots.txt okunamadı; host için istekler kapatıldı: host=%s hata=%s",
+                host,
+                type(exc).__name__,
+            )
+
+        with _ROBOTS_CACHE_GUARD:
+            _ROBOTS_POLICY_CACHE[cache_key] = (
+                time.monotonic() + cache_ttl,
+                parser,
+            )
+        return parser
+
+
+@contextmanager
+def _site_request_permit(url: str, user_agent: str = "MarketResearch") -> Iterator[bool]:
+    """robots.txt iznini doğrular ve izinli istek için host başına zaman aralığı ayırır."""
+    # False sonucunda çağıran isteği atlar; True yalnızca host kilidiyle ayrılmış istek başlangıcına izin verir.
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        yield False
+        return
+    host = (parsed.hostname or "").casefold().rstrip(".")
+    if parsed.scheme.casefold() not in {"http", "https"} or not host:
+        yield False
+        return
+    try:
+        parser = _robots_parser_for(url)
+        allowed = parser.can_fetch(user_agent, url)
+        crawl_delay = parser.crawl_delay(user_agent) or 0
+        request_rate = parser.request_rate(user_agent)
+    except (OSError, ValueError):
+        # Parser hatası robots.txt erişim hatasıyla aynı kapalı davranışı izler.
+        logger.info("robots.txt kuralı çözümlenemedi; host için istek atlandı: host=%s", host)
+        yield False
+        return
+    if not allowed:
+        logger.info("robots.txt isteği yasakladı: host=%s yol=%s", host, parsed.path)
+        yield False
+        return
+
+    minimum_interval = max(_SITE_MIN_INTERVAL_SECONDS, float(crawl_delay))
+    if request_rate and request_rate.requests > 0:
+        minimum_interval = max(
+            minimum_interval,
+            request_rate.seconds / request_rate.requests,
+        )
+    domain_lock = _lock_for(_DOMAIN_REQUEST_LOCKS, host)
+    with domain_lock:
+        _wait_for_domain_interval(host, minimum_interval)
+    # Kilit HTTP yanıtı boyunca tutulmaz; zaman damgası sonraki çağrıları ayrık başlangıçlara zorlar.
+    yield True
 
 
 # Katman: bağlayıcı yönlendirme tablosu. Adapter imzaları ortak DB/koşu/config sözleşmesini kullanır.
@@ -242,7 +403,11 @@ def _fetch_api_json(config: dict[str, Any]) -> Any:
             parsed._replace(query="&".join(filter(None, (parsed.query, query))))
         )
 
-    headers = {"Accept": "application/json"}
+    # API User-Agent robots.txt denetiminde kullanılan bot adıyla eşleşir.
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "MarketResearch",
+    }
     headers_env = config.get("headers_env") or {}
     if not isinstance(headers_env, dict):
         raise ValueError("headers_env alanı HTTP başlıkları ve ortam değişkenleri eşlemesi olmalıdır.")
@@ -259,9 +424,18 @@ def _fetch_api_json(config: dict[str, Any]) -> Any:
 
     request = Request(endpoint, headers=headers, method="GET")
     opener = build_opener(_NoRedirect())
-    # Yanıt boyutu sınırı bellek kullanımını sınırlar; geçersiz JSON açıkça reddedilir.
-    with opener.open(request, timeout=20) as response:
-        raw_body = response.read(5 * 1024 * 1024 + 1)
+    # API çağrısı robots izni ve domain hız sınırı olmadan gönderilmez; red açık hata olarak kaydedilir.
+    with _site_request_permit(
+        endpoint,
+        headers.get("User-Agent", "MarketResearch"),
+    ) as permitted:
+        if not permitted:
+            raise PermissionError(
+                f"robots.txt veya güvenli politika API isteğini engelledi: {parsed.hostname}"
+            )
+        # Yanıt boyutu sınırı bellek kullanımını sınırlar; geçersiz JSON açıkça reddedilir.
+        with opener.open(request, timeout=20) as response:
+            raw_body = response.read(5 * 1024 * 1024 + 1)
     if len(raw_body) > 5 * 1024 * 1024:
         raise ValueError("API yanıtı 5 MB sınırını aşıyor.")
     try:
@@ -426,7 +600,138 @@ def _pick_first(row: dict[str, Any], keys: list[str], default: Any = None) -> An
     return default
 
 
-def _parse_price(value: Any) -> float | None:
+def _is_summary_review_record(value: Any) -> bool:
+    """Yorum içe aktarımlarında summary/özet türü satırların müşteri yorumu olmasını engeller."""
+    # Dosya/API alanlarında kullanılan yaygın tür anahtarlarını normalize ederek özet kayıtlarını dışlar.
+    if not isinstance(value, dict):
+        return False
+    for field in (
+        "type",
+        "record_type",
+        "evidence_type",
+        "summary_type",
+        "kind",
+        "tur",
+        "tür",
+    ):
+        record_type = value.get(field)
+        if isinstance(record_type, str) and record_type.strip().casefold() in {
+            "summary",
+            "search_summary",
+            "ozet",
+            "özet",
+        }:
+            return True
+    return False
+
+
+# Para birimli fiyat örüntüsü Türkçe/uluslararası binlik-ondalık ayraçlarını aynı aday biçiminde tanır.
+_PRICE_NUMBER_PATTERN = (
+    r"(?:\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+)
+_PRICE_TEXT_PATTERN = re.compile(
+    rf"(?<![A-Z0-9])(?:₺|TRY|TL)\s*(?P<prefix>{_PRICE_NUMBER_PATTERN})|"
+    rf"(?<![A-Z0-9.,])(?P<suffix>{_PRICE_NUMBER_PATTERN})\s*(?:₺|TRY|TL)(?![A-Z])",
+    re.IGNORECASE,
+)
+# Noktalama sınırları bir tutarın yanındaki açıklamayı komşu fiyat adaylarından ayırır.
+_PRICE_CONTEXT_BOUNDARIES = (
+    ",",
+    ";",
+    "\n",
+    "|",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "•",
+    "+",
+    "!",
+    "?",
+    ".",
+)
+# Yanlış fiyat oluşturabilen eski fiyat/indirim/taksit ifadeleri Türkçe ve İngilizce biçimleriyle tanımlanır.
+_PRICE_CONTEXT_BLOCKERS = re.compile(
+    r"\b(?:taksit\w*|indirim\w*|shipping|"
+    r"eski\s+(?:ürün\s+)?fiyat|önceki\s+(?:ürün\s+)?fiyat|"
+    r"old\s+price|original\s+price)\b",
+    re.IGNORECASE,
+)
+# Kargo tutarı bağlamı, ücretsiz kargo bilgisini ürün fiyatı sanmamak için ayrı yönde incelenir.
+_CARGO_CONTEXT = re.compile(r"\bkargo\w*\b", re.IGNORECASE)
+_CARGO_FEE_SUFFIX = re.compile(
+    r"\bkargo\s+(?:ücret(?!siz)\w*|bedel\w*|fiyat\w*|tutar\w*)\b",
+    re.IGNORECASE,
+)
+# Ay x tutar ve x ay ifadeleri taksit tutarının ürün fiyatı seçilmesini engeller.
+_INSTALLMENT_CONTEXT = re.compile(
+    r"\b\d+\s*ay\s*[x×]\s*$|\b\d+\s*[x×]\s*$|"
+    r"\b\d+\s*[x×]\s*\d+|\b[x×]\s*\d+\s*ay\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_price_text(
+    value: str,
+    pattern: re.Pattern[str] = _PRICE_TEXT_PATTERN,
+) -> tuple[bool, float | None]:
+    """Para birimiyle yazılmış fiyat adaylarında taksit/indirim/kargo tutarlarını eler."""
+    # Para birimli aday yoksa False döndürür; aday varsa ilk bağlamı uygun pozitif tutarı seçer.
+    matches = list(pattern.finditer(value))
+    if not matches:
+        return False, None
+    # Her tutarın bağlamı komşu tutarlar ve noktalama ile sınırlandırılarak yanlış ilişki azaltılır.
+    for index, match in enumerate(matches):
+        left_start = max(
+            (
+                value.rfind(boundary, 0, match.start())
+                for boundary in _PRICE_CONTEXT_BOUNDARIES
+            ),
+            default=-1,
+        ) + 1
+        next_candidate_start = (
+            matches[index + 1].start() if index + 1 < len(matches) else len(value)
+        )
+        right_positions = [
+            position
+            for boundary in _PRICE_CONTEXT_BOUNDARIES
+            if (position := value.find(boundary, match.end())) >= 0
+        ]
+        left_context = value[left_start:match.start()]
+        right_end = min([next_candidate_start, *right_positions])
+        right_context = value[match.end():right_end]
+        # Taksit, indirim, eski fiyat ve kargo ifadeleriyle ilişkili tutarlar asıl fiyat sayılmaz.
+        if _PRICE_CONTEXT_BLOCKERS.search(left_context) or _PRICE_CONTEXT_BLOCKERS.search(
+            right_context
+        ):
+            continue
+        if _INSTALLMENT_CONTEXT.search(left_context):
+            continue
+        if index + 1 == len(matches) and _INSTALLMENT_CONTEXT.search(right_context):
+            continue
+        # Ücretsiz kargo ifadesi ürün fiyatını gölgelemez; kargo bedeli ise kendi tutarından ayıklanır.
+        if _CARGO_CONTEXT.search(left_context) or (
+            index + 1 == len(matches) and _CARGO_FEE_SUFFIX.search(right_context)
+        ):
+            continue
+        # Tarih/yıl metinlerinin TL ile yan yana gelmesi fiyat zannedilmesini önler.
+        raw_price = re.sub(
+            r"\s+",
+            "",
+            match.group("prefix") or match.group("suffix") or "",
+        )
+        if re.fullmatch(r"202[56](?:[.,]0{1,2})?", raw_price):
+            continue
+        # Tek aday değeri mevcut yerel sayı dönüştürücüsünden geçirerek scalar sözleşmesini korur.
+        parsed_price = _parse_price_scalar(f"{raw_price} TL")
+        if parsed_price is not None:
+            return True, parsed_price
+    return True, None
+
+
+def _parse_price_scalar(value: Any) -> float | None:
     """Yerel TL sayı biçimlerini pozitif, sonlu bir float değerine dönüştürür."""
     # Katman: veri dönüşümü. Metin/sayısal fiyatı alır; pozitif ve sonlu float veya None döndürür.
     # Yerel binlik/ondalık ayraçları ayrıştırılamazsa güvenli biçimde fiyatı boş bırakır.
@@ -476,6 +781,16 @@ def _parse_price(value: Any) -> float | None:
         )
     except ValueError:
         return None
+
+
+def _parse_price(value: Any) -> float | None:
+    """Yerel fiyat scalar'ını veya bağlamı filtrelenmiş para birimli metni ayrıştırır."""
+    # Para birimli tam metin varsa bağlam filtresi kullanılır; diğer değerlerde scalar davranışı korunur.
+    if isinstance(value, str):
+        has_currency_prices, parsed_price = _parse_price_text(value)
+        if has_currency_prices:
+            return parsed_price
+    return _parse_price_scalar(value)
 
 
 def _parse_rating(value: Any) -> int | None:
@@ -596,6 +911,9 @@ def import_products_from_list(
         for review in reviews:
             if not isinstance(review, dict):
                 continue
+            # Özet türündeki gömülü içerik ürün yorum tablosuna müşteri yorumu diye yazılmaz.
+            if _is_summary_review_record(review):
+                continue
             review_text = str(
                 _pick_first(
                     review, ["review_text", "review", "comment", "yorum"], ""
@@ -700,6 +1018,9 @@ def import_reviews_from_json(
 
     inserted_review_ids: list[str] = []
     for rev in reviews:
+        # JSON'da açıkça summary/özet diye işaretlenen kayıt gerçek yorum kanıtından ayrı tutulur.
+        if _is_summary_review_record(rev):
+            continue
         review_text = str(_pick_first(rev, ["review_text", "text", "comment", "yorum"], "")).strip()
         if not review_text:
             continue

@@ -1,18 +1,27 @@
-# Yerel anahtarlar kopya .env dosyasında kalır; örnek şablon repoda tutulur.
+﻿# Yerel API anahtarlarını içeren .env dosyası repoya alınmaz.
 .env
-# Sanal ortamlar makineye ve Python kurulumuna özeldir.
+# Makineye özel Python sanal ortamları sürüm kontrolü dışında tutulur.
 .venv/
 venv/
-# Python tarafından üretilen derlenmiş modüller ve çalışma önbellekleri.
+# Python'un derlenmiş bytecode dosyaları ve modül önbelleği yeniden üretilebilir çıktılardır.
 __pycache__/
 *.py[cod]
-# Test ve statik analiz araçlarının yeniden üretilebilir çıktı/önbellekleri.
+# Yerel SQLite veritabanları çalışma verisidir; proje veritabanı da açıkça belirtilmiştir.
+data/research.db
+*.db
+# Test, tip denetimi ve biçim denetimi araçlarının önbellekleri yeniden oluşturulabilir.
 .pytest_cache/
-.coverage
-htmlcov/
 .mypy_cache/
 .ruff_cache/
 .tox/
 .nox/
-# CI ya da yerel doğrulama çalıştırmalarının geçici sonuçları.
+# Yerel derleme ve paketleme çıktıları kaynak koddan yeniden üretilebilir.
+build/
+dist/
+*.egg-info/
+# Geçici dosyalar ve doğrulama çıktıları kaynak kabul edilmez.
+tmp/
+temp/
 test-results/
+.coverage
+htmlcov/

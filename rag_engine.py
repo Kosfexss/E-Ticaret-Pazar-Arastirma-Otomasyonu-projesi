@@ -5,10 +5,23 @@ ve workflow rapor aşamasına sunar; URL ve zaman damgalarını korur.
 """
 
 import json
+import re
 import sqlite3
 from typing import Any
 
+import agents
 from llm_client import generate_grounded_summary
+
+
+# Yaygın bağlaçlar ve araştırma şablonları arama puanında ürün ayırt edici kelime sayılmaz.
+_RAG_QUERY_STOP_WORDS = frozenset(
+    {
+        "ve", "ile", "için", "icin", "bir", "bu", "şu", "su", "mi", "mı", "mu", "mü",
+        "en", "çok", "cok", "fiyat", "fiyatı", "fiyati", "ürün", "urun", "model",
+        "yorum", "inceleme", "araştır", "arastir", "araştırma", "arastirma",
+        "karşılaştır", "karsilastir",
+    }
+)
 
 
 # Katman: RAG kanıt erişimi. Sorgu, DB bağlantısı ve opsiyonel kategori/tarih/sınır filtrelerini alır.
@@ -25,38 +38,55 @@ def retrieve_relevant_evidence(
     """Kapsama uyan ürün kayıtlarını ve doğrudan bağlı yorumlarını getirir."""
     # Parametreli SQL ile metin/kategori/tarih kapsamını uygular; üst sınır kayıt sayısını kısıtlar.
     # Sorgu terimleri, kategori ve tarih sınırları SQL parametreleriyle güvenli filtrelenir.
-    terms = [term for term in query.strip().split() if len(term) > 1][:8]
-    filters: list[str] = []
-    params: list[Any] = []
+    # Noktalama ayıklanır, tekrarlar ve genel sözcükler çıkarılır; eşleşme skoru ayırt edici terimlerle kurulur.
+    raw_terms = re.findall(r"[^\W_]{2,}", query.casefold())
+    meaningful_terms = [
+        term
+        for term in dict.fromkeys(raw_terms)
+        if term not in _RAG_QUERY_STOP_WORDS
+    ]
+    terms = (meaningful_terms or list(dict.fromkeys(raw_terms)))[:8]
+    base_filters: list[str] = []
+    base_params: list[Any] = []
+    match_score_clauses: list[str] = []
+    match_score_params: list[str] = []
     if terms:
         search_clauses: list[str] = []
         for term in terms:
             pattern = f"%{term}%"
-            search_clauses.append(
+            term_clause = (
                 "(r.raw_title LIKE ? OR r.raw_brand LIKE ? OR r.raw_model LIKE ? "
                 "OR r.raw_variant LIKE ? OR r.raw_category LIKE ? "
                 "OR cp.canonical_name LIKE ? OR cp.brand LIKE ? OR cp.model LIKE ?)"
             )
-            params.extend([pattern] * 8)
-        filters.append("(" + " OR ".join(search_clauses) + ")")
+            search_clauses.append(term_clause)
+            match_score_clauses.append(
+                f"CASE WHEN {term_clause} THEN 1 ELSE 0 END"
+            )
+            base_params.extend([pattern] * 8)
+            match_score_params.extend([pattern] * 8)
+        base_filters.append("(" + " OR ".join(search_clauses) + ")")
     if category:
-        filters.append("(r.raw_category LIKE ? OR cp.category LIKE ?)")
-        params.extend([f"%{category}%", f"%{category}%"])
+        base_filters.append("(r.raw_category LIKE ? OR cp.category LIKE ?)")
+        base_params.extend([f"%{category}%", f"%{category}%"])
+    # Yinelenen veya eksik olarak işaretlenmiş ürün kayıtları hem ilk sorguda hem tarih yedeğinde dışarıda kalır.
+    base_filters.append(
+        "COALESCE(r.missing_duplicate_flag, 'none') "
+        "NOT IN ('duplicate', 'missing_and_duplicate')"
+    )
+    # Tarih filtresi yedek sorgudan çıkarılabilsin diye temel ürün/kategori filtreleri ayrı tutulur.
+    filters = list(base_filters)
+    params = list(base_params)
     if date_start:
         filters.append("r.fetched_at >= ?")
         params.append(date_start)
     if date_end:
         filters.append("r.fetched_at <= ?")
         params.append(date_end + "T23:59:59.999999")
-    # Yinelenen veya eksik olarak işaretlenmiş ürün kayıtları kanıt havuzuna alınmaz.
-    filters.append(
-        "COALESCE(r.missing_duplicate_flag, 'none') "
-        "NOT IN ('duplicate', 'missing_and_duplicate')"
-    )
-
-    where_clause = "WHERE " + " AND ".join(filters) if filters else ""
-    rows = conn.execute(
-        f"""
+    # Ürün kayıt sorgusu aynı seçili kapsama önce tarihli, sonra gerekirse tarihsiz uygulanır.
+    # Her terim en fazla bir puan verir; birden çok terim eşleşen kayıtlar üst sıralara çıkar.
+    match_score_expression = " + ".join(match_score_clauses) or "0"
+    records_query = """
         SELECT r.record_id, r.product_id, r.canonical_id, r.raw_title,
                r.raw_brand, r.raw_model, r.raw_variant, r.raw_category,
                r.price, r.currency, r.stock_status, r.rating_avg, r.review_count,
@@ -64,12 +94,30 @@ def retrieve_relevant_evidence(
                r.fetched_at, r.match_confidence, cp.canonical_name
         FROM raw_product_records r
         LEFT JOIN canonical_products cp ON cp.canonical_id = r.canonical_id
-        {where_clause}
-        ORDER BY r.fetched_at DESC
-        LIMIT ?
-        """,
-        [*params, max(1, min(limit, 500))],
+    """
+    result_limit = max(1, min(limit, 500))
+    where_clause = "WHERE " + " AND ".join(filters) if filters else ""
+    rows = conn.execute(
+        f"{records_query} {where_clause} "
+        f"ORDER BY {match_score_expression} DESC, r.fetched_at DESC LIMIT ?",
+        [*params, *match_score_params, result_limit],
     ).fetchall()
+    # Seçilen aralıkta eşleşme bulunmadıysa aynı sorgu/kategori kayıtlarının tarihli koşu verisi korunur.
+    date_scope_fallback = False
+    if not rows and (date_start or date_end):
+        base_where_clause = (
+            "WHERE " + " AND ".join(base_filters) if base_filters else ""
+        )
+        fallback_rows = conn.execute(
+            f"{records_query} {base_where_clause} "
+            f"ORDER BY {match_score_expression} DESC, r.fetched_at DESC LIMIT ?",
+            [*base_params, *match_score_params, result_limit],
+        ).fetchall()
+        rows, _date_scope_fallback = agents._apply_run_date_scope(
+            fallback_rows,
+            date_start,
+            date_end,
+        )
     records = [dict(row) for row in rows]
     record_ids = [record["record_id"] for record in records]
     reviews: list[dict[str, Any]] = []
@@ -95,6 +143,7 @@ def retrieve_relevant_evidence(
             review_params,
         ).fetchall()
         reviews = [dict(row) for row in review_rows]
+    # Var olan RAG kanıt sözleşmesi korunur; kapsam uyarısı rapor taslağında kayıt tarihlerinden hesaplanır.
     return {"records": records, "reviews": reviews}
 
 
@@ -158,6 +207,17 @@ def build_report_draft(
     )
     records = evidence["records"]
     reviews = evidence["reviews"]
+    # Kayıt listesi zaten yedeklenmiş olabilir; ortak yardımcı bu durumu aynı tarihlerden tekrar belirler.
+    _scoped_records, date_scope_fallback = agents._apply_run_date_scope(
+        records,
+        date_start,
+        date_end,
+    )
+    date_scope_warning = (
+        agents._date_scope_warning(date_start, date_end)
+        if date_scope_fallback
+        else None
+    )
     history_text = _historical_comparison_text(historical_comparison)
     # Ürün ve yorum referansları aynı raporda URL/tarih bilgileriyle saklanır.
     evidence_refs = [
@@ -190,10 +250,15 @@ def build_report_draft(
     )
     # Kanıt yokken model çağrısı yapmadan açık bir taslak ve boş referans listesi döndürür.
     if not evidence_refs:
+        # Kanıt yoksa uyarı, sonuç boş görünse bile seçilen dönem uyuşmazlığını belirtir.
+        empty_draft = (
+            "Seçilen ürün, kategori ve tarih aralığı için veritabanında kanıt bulunamadı."
+        )
+        if date_scope_warning:
+            empty_draft = f"{date_scope_warning}\n{empty_draft}"
         return {
             "draft": (
-                "Seçilen ürün, kategori ve tarih aralığı için veritabanında kanıt bulunamadı."
-                + (f"\n\n{history_text}" if history_text else "")
+                empty_draft + (f"\n\n{history_text}" if history_text else "")
             ),
             "evidence_refs": [],
             "evidence": evidence,
@@ -247,6 +312,9 @@ def build_report_draft(
         ),
         fallback_summary=fallback,
     )
+    # Üretken özet, tarih uyuşmazlığı uyarısını silemesin diye sonuç metnine kaynaklı sabit not eklenir.
+    if date_scope_warning:
+        summary = f"{date_scope_warning}\n\n{summary}"
     if analysis_criteria:
         summary += f"\nAnaliz ölçütü: {analysis_criteria}"
     if campaign_context:

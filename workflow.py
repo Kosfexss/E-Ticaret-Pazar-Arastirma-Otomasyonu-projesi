@@ -668,6 +668,42 @@ def run_research_workflow(
         # 3. Kayıtları kanonik ürünlere eşler ve insan incelemesi gerektirenleri sayar.
         matches = agents.match_records(conn, run_id)
         historical_comparison = agents.compare_query_history(conn, run_id)
+        # Workflow çıktısındaki uyarı ajan raporları ve sıralama ile aynı koşu/kategori tarih kapsamını temel alır.
+        date_scope_query = (
+            "SELECT fetched_at FROM raw_product_records WHERE run_id = ? "
+            "AND COALESCE(missing_duplicate_flag, 'none') "
+            "NOT IN ('duplicate', 'missing_and_duplicate')"
+        )
+        date_scope_params: list[Any] = [run_id]
+        if category:
+            date_scope_query += " AND LOWER(raw_category) = LOWER(?)"
+            date_scope_params.append(category)
+        run_scope_rows = conn.execute(
+            date_scope_query,
+            date_scope_params,
+        ).fetchall()
+        _scoped_run_rows, date_scope_fallback = agents._apply_run_date_scope(
+            run_scope_rows,
+            date_start,
+            date_end,
+        )
+        date_scope_warning = (
+            agents._date_scope_warning(date_start, date_end)
+            if date_scope_fallback
+            else None
+        )
+        # Kapsam uyuşmazlığı workflow olay günlüğüne de yazılarak sonuç sonrası izlenebilir tutulur.
+        if date_scope_warning:
+            record_workflow_event(
+                conn,
+                run_id,
+                "date_scope_fallback",
+                {
+                    "date_range": [date_start, date_end],
+                    "warning": date_scope_warning,
+                    "run_record_count": len(run_scope_rows),
+                },
+            )
         record_workflow_event(
             conn,
             run_id,
@@ -679,6 +715,8 @@ def run_research_workflow(
                 ),
                 "category": category,
                 "date_range": [date_start, date_end],
+                "date_scope_fallback": date_scope_fallback,
+                "date_scope_warning": date_scope_warning,
             },
         )
 
@@ -773,6 +811,8 @@ def run_research_workflow(
             "matched_records": len(matches),
             "report_ids": report_ids,
             "historical_comparison": historical_comparison,
+            "date_scope_fallback": date_scope_fallback,
+            "date_scope_warning": date_scope_warning,
             "status": "completed",
         }
     except Exception:
@@ -829,38 +869,26 @@ def rank_run_records(
         rows_query += " AND LOWER(raw_category) = LOWER(?)"
         row_params.append(run["selected_category"])
     rows = conn.execute(rows_query, row_params).fetchall()
-    has_date_filter = bool(run["date_range_start"] or run["date_range_end"])
-
-    def has_valid_observation_date(observation: str) -> bool:
-        """Gözlem metninin geçerli ISO tarihine sahip olup olmadığını döndürür."""
-        try:
-            date.fromisoformat(observation[:10])
-        except ValueError:
-            return False
-        return True
-
-    def is_within_date_range(observation: str) -> bool:
-        """Geçerli gözlem tarihinin seçili tarih aralığında olup olmadığını denetler."""
-        observation_day = observation[:10]
-        if not has_valid_observation_date(observation):
-            return False
-        return not (
-            (run["date_range_start"] and observation_day < run["date_range_start"])
-            or (run["date_range_end"] and observation_day > run["date_range_end"])
-        )
-
-    has_valid_observation_date_in_records = any(
-        has_valid_observation_date(str(row["fetched_at"] or ""))
+    # Sıralama ajan raporlarıyla aynı ortak tarih aralığı/yedek kapsam kararını kullanır.
+    # Yinelenenler ajan raporunda zaten dışlandığından, tarih yedeği kararı aynı geçerli kayıtlarla alınır.
+    date_scope_rows = [
+        row
         for row in rows
+        if row["missing_duplicate_flag"]
+        not in {"duplicate", "missing_and_duplicate"}
+    ]
+    _date_scoped_rows, date_scope_fallback = agents._apply_run_date_scope(
+        date_scope_rows,
+        run["date_range_start"],
+        run["date_range_end"],
     )
-    has_in_range_records = any(
-        is_within_date_range(str(row["fetched_at"] or "")) for row in rows
-    )
-    date_scope_fallback = bool(
-        rows
-        and has_date_filter
-        and has_valid_observation_date_in_records
-        and not has_in_range_records
+    date_scope_warning = (
+        agents._date_scope_warning(
+            run["date_range_start"],
+            run["date_range_end"],
+        )
+        if date_scope_fallback
+        else None
     )
     price_candidates: list[dict[str, Any]] = []
     quality_candidates: list[dict[str, Any]] = []
@@ -1169,6 +1197,7 @@ def rank_run_records(
         "date_range_start": run["date_range_start"],
         "date_range_end": run["date_range_end"],
         "date_scope_fallback": date_scope_fallback,
+        "date_scope_warning": date_scope_warning,
         "historical_comparison": historical_comparison,
     }
 
